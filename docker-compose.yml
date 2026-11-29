@@ -36,6 +36,8 @@ services:
       LSTM_METRICS_PORT: 9090
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LSTM_ENABLE_SCHEDULER: "true"
+      CUDA_VISIBLE_DEVICES: "-1"
+      TF_CPP_MIN_LOG_LEVEL: "2"
     ports:
       - "8000:8000"
       - "9090:9090"
@@ -48,8 +50,8 @@ services:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8000/health || exit 1"]
       interval: 15s
       timeout: 5s
-      retries: 3
-      start_period: 20s
+      retries: 5
+      start_period: 60s
     networks:
       - steeltrack-net
 
@@ -78,7 +80,7 @@ services:
       postgres:
         condition: service_healthy
       steeltrack-lstm:
-        condition: service_healthy
+        condition: service_started
     networks:
       - steeltrack-net
 

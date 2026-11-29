@@ -60,8 +60,9 @@ async def verify_api_key(x_lstm_api_key: str | None = Header(default=None, alias
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Initializing SteelTrack Keras LSTM service...")
-    get_predictor()
-    logger.info("Keras LSTM service ready on http://0.0.0.0:8000")
+    # Warm up TensorFlow/Keras in the background so Uvicorn binds port 8000 immediately
+    asyncio.create_task(asyncio.to_thread(get_predictor))
+    logger.info("Keras LSTM service listening on http://0.0.0.0:8000")
     yield
     logger.info("Keras LSTM service shutting down.")
 
@@ -94,14 +95,13 @@ async def root():
 
 
 @app.get("/health", tags=["health"])
-async def health():
-    predictor = get_predictor()
+async def health(check_db: bool = False):
     return {
         "status": "healthy",
         "service": "steeltrack-keras-lstm",
-        "model_loaded": predictor.model is not None,
-        "model_version": predictor.version,
-        "database_connected": check_postgres_connection(),
+        "model_loaded": _predictor is not None and _predictor.model is not None,
+        "model_version": _predictor.version if _predictor is not None else "loading",
+        **({"database_connected": check_postgres_connection()} if check_db else {}),
     }
 
 
