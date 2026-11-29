@@ -14,6 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Header, status
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from ml.dataset import check_postgres_connection
 from ml.predictor import KerasPredictor
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -100,6 +101,7 @@ async def health():
         "service": "steeltrack-keras-lstm",
         "model_loaded": predictor.model is not None,
         "model_version": predictor.version,
+        "database_connected": check_postgres_connection(),
     }
 
 

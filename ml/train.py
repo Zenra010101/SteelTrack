@@ -19,6 +19,9 @@ from ml.dataset import (
     ScalerMeta,
     build_dense_series,
     create_training_sequences,
+    get_database_url,
+    load_postgres_monthly_points,
+    load_postgres_products,
     load_products_catalog,
     load_raw_monthly_points,
     map_products_to_series,
@@ -33,11 +36,22 @@ def train():
     logger.info("=== Starting TensorFlow / Keras 3 LSTM Training Pipeline ===")
     t0 = time.time()
 
-    # 1. Load data
-    logger.info("1. Loading products catalog and monthly sales cache...")
-    products = load_products_catalog("ml/products_catalog.json")
-    raw_points = load_raw_monthly_points("CSV_for_LSTM/monthly_series_cache.sqlite")
-    logger.info("Loaded %d products and %d raw monthly points.", len(products), len(raw_points))
+    # 1. Load data (prefer live Supabase PostgreSQL, fallback to SQLite cache)
+    products: list[dict] = []
+    raw_points: list[dict] = []
+    try:
+        logger.info("1. Loading products & monthly sales from PostgreSQL (%s)...", get_database_url().split("@")[-1])
+        products = load_postgres_products()
+        raw_points = load_postgres_monthly_points()
+        logger.info("Loaded %d products and %d monthly points from PostgreSQL.", len(products), len(raw_points))
+    except Exception as exc:
+        logger.warning("PostgreSQL load unavailable (%s); falling back to local catalog/SQLite.", exc)
+
+    if not products:
+        products = load_products_catalog("ml/products_catalog.json")
+    if not raw_points:
+        raw_points = load_raw_monthly_points("CSV_for_LSTM/monthly_series_cache.sqlite")
+    logger.info("Using %d products and %d raw monthly points.", len(products), len(raw_points))
 
     # 2. Build dense monthly series
     logger.info("2. Constructing dense monthly series...")

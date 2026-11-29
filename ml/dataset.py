@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import date
@@ -10,6 +11,80 @@ from pathlib import Path
 from uuid import UUID
 
 import numpy as np
+
+DEFAULT_DATABASE_URL = (
+    "postgresql://postgres.blvulduifeidvtbdieat:ShanghaiSteelDatabase"
+    "@aws-1-ap-northeast-1.pooler.supabase.com:5432/postgres"
+)
+
+
+def get_database_url() -> str:
+    """Return normalized PostgreSQL DSN (stripping SQLAlchemy '+asyncpg' driver suffix if present)."""
+    raw = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL).strip()
+    return raw.replace("postgresql+asyncpg://", "postgresql://")
+
+
+def check_postgres_connection(database_url: str | None = None) -> bool:
+    """Return True if PostgreSQL is reachable with the configured connection string."""
+    try:
+        import psycopg2
+    except ImportError:
+        return False
+
+    dsn = database_url or get_database_url()
+    try:
+        with psycopg2.connect(dsn, connect_timeout=5) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                return cur.fetchone() is not None
+    except Exception:
+        return False
+
+
+def load_postgres_products(database_url: str | None = None) -> list[dict]:
+    """Load active products directly from Supabase/PostgreSQL."""
+    import psycopg2
+
+    dsn = database_url or get_database_url()
+    with psycopg2.connect(dsn, connect_timeout=10) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                'SELECT "Id"::text, "Sku", "Name" FROM "Products" WHERE "IsActive" = TRUE'
+            )
+            return [{"id": r[0], "sku": r[1] or "", "name": r[2] or ""} for r in cur.fetchall()]
+
+
+def load_postgres_monthly_points(database_url: str | None = None) -> list[dict]:
+    """Load monthly (product_id, branch_id, year, month, net_quantity) directly from Supabase/PostgreSQL."""
+    import psycopg2
+
+    dsn = database_url or get_database_url()
+    query = """
+        SELECT si."ProductId"::text,
+               COALESCE(s."BranchId"::text, u."BranchId"::text) AS branch_id,
+               EXTRACT(YEAR FROM s."CreatedAt")::int AS yr,
+               EXTRACT(MONTH FROM s."CreatedAt")::int AS mo,
+               SUM(si."Quantity")::float AS net_qty
+        FROM "SaleItems" si
+        INNER JOIN "Sales" s ON si."SaleId" = s."Id"
+        LEFT JOIN "Users" u ON s."UserId" = u."Id"
+        WHERE s."Status" = 0 AND s."IsArchived" = FALSE
+          AND COALESCE(s."BranchId", u."BranchId") IS NOT NULL
+        GROUP BY si."ProductId", COALESCE(s."BranchId", u."BranchId"), yr, mo
+    """
+    with psycopg2.connect(dsn, connect_timeout=10) as conn:
+        with conn.cursor() as cur:
+            cur.execute(query)
+            return [
+                {
+                    "item_code": r[0],
+                    "branch_id": str(r[1]),
+                    "year": int(r[2]),
+                    "month": int(r[3]),
+                    "net_quantity": float(r[4]),
+                }
+                for r in cur.fetchall()
+            ]
 
 BRANCH_DAVAO = "11111111-1111-1111-1111-111111111101"
 BRANCH_CAGAYAN = "11111111-1111-1111-1111-111111111102"

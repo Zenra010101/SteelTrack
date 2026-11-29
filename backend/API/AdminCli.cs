@@ -24,7 +24,9 @@ internal static class AdminCli
             "set-password" => await SetPasswordAsync(app, args),
             "disable-demo-users" => await DisableDemoUsersAsync(app),
             "inspect" => await InspectAsync(app),
+            "db-counts" => await DbCountsAsync(app),
             "seed-sales" => await SeedSalesAsync(app, args),
+            "seed-empty-and-today" => await SeedEmptyAndTodayAsync(app),
             _ => PrintUsage()
         };
     }
@@ -72,6 +74,35 @@ internal static class AdminCli
         foreach (var bp in sampleBp)
         {
             Console.WriteLine($"Branch: {bp.Branch?.Name} | Product: {bp.Product?.Name} (Sku: {bp.Product?.Sku}) | Price: {bp.SellingPrice} | Cost: {bp.DefaultCostPrice}");
+        }
+
+        return 0;
+    }
+
+    private static async Task<int> DbCountsAsync(WebApplication app)
+    {
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var conn = db.Database.GetDbConnection();
+        await conn.OpenAsync();
+
+        var tables = new List<string>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name;";
+            using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                tables.Add(reader.GetString(0));
+        }
+
+        Console.WriteLine($"=== DATABASE TABLE ROW COUNTS ({tables.Count} tables) ===");
+        foreach (var t in tables)
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"SELECT COUNT(*) FROM \"{t}\";";
+            var count = Convert.ToInt64(await cmd.ExecuteScalarAsync());
+            var marker = count == 0 ? " [EMPTY]" : "";
+            Console.WriteLine($"{t,-38} : {count,8}{marker}");
         }
 
         return 0;
@@ -395,6 +426,617 @@ internal static class AdminCli
         return 0;
     }
 
+    private static async Task<int> SeedEmptyAndTodayAsync(WebApplication app)
+    {
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var rng = new Random(20261129);
+
+        var branches = await db.Branches.Where(b => b.IsActive).OrderBy(b => b.Name).ToListAsync();
+        var users = await db.Users.Include(u => u.Role).Where(u => u.IsActive).ToListAsync();
+        var customers = await db.Customers.Where(c => c.IsActive && !c.IsBlocked).ToListAsync();
+        var owner = users.FirstOrDefault(u => u.Role?.Name == "Owner") ?? users.First();
+        var banks = new[] { "BDO Unibank", "BPI", "Metrobank", "Security Bank", "UnionBank", "RCBC" };
+
+        // 1. Seed sales from 2026-11-27 to today 2026-11-29 (inclusive) across all branches
+        Console.WriteLine("=== 1. SEEDING RECENT & TODAY'S SALES (2026-11-27 to 2026-11-29) ===");
+        var startDay = new DateTime(2026, 11, 27, 0, 0, 0, DateTimeKind.Utc);
+        var today = new DateTime(2026, 11, 29, 0, 0, 0, DateTimeKind.Utc);
+
+        var existingNumbers = (await db.Sales
+            .Where(s => s.CreatedAt >= startDay)
+            .Select(s => s.SaleNumber)
+            .ToListAsync()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var branchProductsMap = new Dictionary<Guid, List<BranchProduct>>();
+        foreach (var b in branches)
+        {
+            branchProductsMap[b.Id] = await db.BranchProducts
+                .Include(bp => bp.Product)
+                .Where(bp => bp.BranchId == b.Id && bp.IsActive && bp.Product != null && bp.Product.IsActive)
+                .ToListAsync();
+        }
+
+        var newSales = new List<Sale>();
+        var newItems = new List<SaleItem>();
+        var newPayments = new List<SalePayment>();
+        var newInvTx = new List<InventoryTransaction>();
+
+        for (var day = startDay; day <= today; day = day.AddDays(1))
+        {
+            foreach (var branch in branches)
+            {
+                var bps = branchProductsMap[branch.Id];
+                if (bps.Count == 0) continue;
+
+                var branchUsers = users.Where(u => u.BranchId == branch.Id).ToList();
+                var cashier = branchUsers.FirstOrDefault(u => u.Role?.Name == "Cashier")
+                              ?? branchUsers.FirstOrDefault()
+                              ?? owner;
+                var bCode = string.IsNullOrWhiteSpace(branch.Code) ? "BR" : branch.Code.Trim().ToUpperInvariant();
+
+                // Ensure today (2026-11-29) has a healthy mix of all payment methods per branch
+                var count = day == today ? 8 : 6;
+                for (var sIdx = 1; sIdx <= count; sIdx++)
+                {
+                    var saleNumber = $"S{day:yyyyMMdd}-{bCode}-{sIdx:D3}";
+                    if (existingNumbers.Contains(saleNumber))
+                        continue;
+
+                    var saleId = Guid.NewGuid();
+                    var maxHour = day == today ? 14 : 17;
+                    var saleDateUtc = new DateTime(day.Year, day.Month, day.Day, rng.Next(8, maxHour), rng.Next(0, 60), rng.Next(0, 60), DateTimeKind.Utc);
+
+                    var itemCount = rng.Next(1, 5);
+                    var saleItems = new List<SaleItem>();
+                    for (var i = 0; i < itemCount; i++)
+                    {
+                        var bp = bps[rng.Next(bps.Count)];
+                        var unitPrice = bp.SellingPrice > 0 ? bp.SellingPrice : (bp.Product.UnitPrice > 0 ? bp.Product.UnitPrice : 750m);
+                        var costPrice = bp.DefaultCostPrice > 0 ? bp.DefaultCostPrice : (bp.Product.CostPrice > 0 ? bp.Product.CostPrice : Math.Round(unitPrice * 0.68m, 2));
+                        var qty = rng.Next(1, 6);
+                        var lineTotal = Math.Round(qty * unitPrice, 2);
+                        var profit = Math.Round(lineTotal - (qty * costPrice), 2);
+
+                        var item = new SaleItem
+                        {
+                            Id = Guid.NewGuid(),
+                            SaleId = saleId,
+                            ProductId = bp.ProductId,
+                            ProductName = bp.Product.Name,
+                            ProductSku = bp.Product.Sku,
+                            Quantity = qty,
+                            UnitPrice = unitPrice,
+                            SellingPriceAtSale = unitPrice,
+                            CostPriceAtSale = costPrice,
+                            ProfitAmount = profit,
+                            Discount = 0,
+                            LineTotal = lineTotal,
+                            CreatedAt = saleDateUtc
+                        };
+                        saleItems.Add(item);
+                        newItems.Add(item);
+
+                        newInvTx.Add(new InventoryTransaction
+                        {
+                            Id = Guid.NewGuid(),
+                            ProductId = bp.ProductId,
+                            Type = InventoryTransactionType.Sale,
+                            Quantity = -qty,
+                            StockBefore = Math.Max(qty + 10, bp.Product.StockQuantity),
+                            StockAfter = Math.Max(10, bp.Product.StockQuantity - qty),
+                            Reference = saleNumber,
+                            Notes = $"POS Sale at {branch.Name}",
+                            UserId = cashier.Id,
+                            CreatedAt = saleDateUtc
+                        });
+                    }
+
+                    var subTotal = saleItems.Sum(it => it.LineTotal);
+                    var taxAmount = Math.Round(subTotal * 0.12m, 2);
+                    var totalAmount = subTotal + taxAmount;
+                    var grossProfit = saleItems.Sum(it => it.ProfitAmount);
+
+                    // Guarantee Cash, OnlineBank, QRPH, Charged, and Cheque on today's sales
+                    PaymentMethod method;
+                    if (day == today && sIdx == 6) method = PaymentMethod.Charged;
+                    else if (day == today && sIdx == 7) method = PaymentMethod.Cheque;
+                    else if (day == today && sIdx == 8) method = PaymentMethod.OnlineBank;
+                    else
+                    {
+                        var roll = rng.Next(100);
+                        method = roll < 45 ? PaymentMethod.Cash
+                            : roll < 70 ? PaymentMethod.OnlineBank
+                            : roll < 85 ? PaymentMethod.QRPH
+                            : roll < 93 ? PaymentMethod.Charged
+                            : PaymentMethod.Cheque;
+                    }
+
+                    string custName = "Walk-in Client";
+                    Guid? custId = null;
+                    if (customers.Count > 0 && (method == PaymentMethod.Charged || method == PaymentMethod.Cheque || rng.Next(100) < 65))
+                    {
+                        var c = customers[rng.Next(customers.Count)];
+                        custName = c.Name;
+                        custId = c.Id;
+                    }
+
+                    var sale = new Sale
+                    {
+                        Id = saleId,
+                        SaleNumber = saleNumber,
+                        UserId = cashier.Id,
+                        BranchId = branch.Id,
+                        SubTotal = subTotal,
+                        TaxMode = SaleTaxMode.Vat12,
+                        TaxTypeLabel = "VAT 12%",
+                        TaxRate = 12m,
+                        TaxAmount = taxAmount,
+                        TotalAmount = totalAmount,
+                        GrossProfit = grossProfit,
+                        AmountPaid = method == PaymentMethod.Charged || method == PaymentMethod.Cheque ? 0 : totalAmount,
+                        ChangeAmount = 0,
+                        PaymentMethod = method,
+                        Status = SaleStatus.Completed,
+                        CustomerName = custName,
+                        CustomerId = custId,
+                        CreatedAt = saleDateUtc
+                    };
+
+                    var payment = new SalePayment
+                    {
+                        Id = Guid.NewGuid(),
+                        SaleId = saleId,
+                        Method = method,
+                        Amount = totalAmount,
+                        DatePaid = saleDateUtc,
+                        BankName = method == PaymentMethod.OnlineBank ? banks[rng.Next(banks.Length)] : null,
+                        BankReferenceNumber = method == PaymentMethod.OnlineBank ? $"REF-{rng.Next(100000, 999999)}" : null,
+                        QrphReference = method == PaymentMethod.QRPH ? $"QR-{rng.Next(100000, 999999)}" : null,
+                        CreatedAt = saleDateUtc
+                    };
+
+                    newSales.Add(sale);
+                    newPayments.Add(payment);
+                    existingNumbers.Add(saleNumber);
+                }
+            }
+        }
+
+        if (newSales.Count > 0)
+        {
+            await db.Sales.AddRangeAsync(newSales);
+            await db.SaleItems.AddRangeAsync(newItems);
+            await db.SalePayments.AddRangeAsync(newPayments);
+            await db.InventoryTransactions.AddRangeAsync(newInvTx);
+            await db.SaveChangesAsync();
+        }
+        Console.WriteLine($"Added {newSales.Count} recent/today sales, {newItems.Count} items, {newInvTx.Count} inventory transactions.");
+
+        // 2. Seed CustomerReceivables & ReceivablePayments for Charged sales missing receivables
+        Console.WriteLine("\n=== 2. SEEDING CUSTOMER RECEIVABLES & PAYMENTS ===");
+        var existingRecSaleIds = (await db.CustomerReceivables.Select(r => r.SaleId).ToListAsync()).ToHashSet();
+        var chargedSales = await db.Sales
+            .Where(s => s.PaymentMethod == PaymentMethod.Charged && s.Status == SaleStatus.Completed)
+            .OrderBy(s => s.CreatedAt)
+            .ToListAsync();
+
+        var newReceivables = new List<CustomerReceivable>();
+        var newRecPayments = new List<ReceivablePayment>();
+
+        foreach (var s in chargedSales)
+        {
+            if (existingRecSaleIds.Contains(s.Id)) continue;
+
+            var dueDate = DateTime.SpecifyKind(s.CreatedAt.AddDays(30), DateTimeKind.Utc);
+            var isTodayOrRecent = s.CreatedAt >= today.AddDays(-7);
+
+            ReceivableStatus status;
+            decimal paidAmount = 0m;
+            if (isTodayOrRecent)
+            {
+                status = ReceivableStatus.Unpaid;
+            }
+            else if (rng.Next(100) < 55)
+            {
+                status = ReceivableStatus.Paid;
+                paidAmount = s.TotalAmount;
+            }
+            else if (rng.Next(100) < 50)
+            {
+                status = ReceivableStatus.Partial;
+                paidAmount = Math.Round(s.TotalAmount * 0.5m, 2);
+            }
+            else
+            {
+                status = dueDate < today ? ReceivableStatus.Overdue : ReceivableStatus.Unpaid;
+            }
+
+            var rec = new CustomerReceivable
+            {
+                Id = Guid.NewGuid(),
+                SaleId = s.Id,
+                CustomerId = s.CustomerId,
+                CustomerName = s.CustomerName ?? "Corporate Account",
+                TotalAmount = s.TotalAmount,
+                PaidAmount = paidAmount,
+                RemainingBalance = s.TotalAmount - paidAmount,
+                DueDate = dueDate,
+                Status = status,
+                Notes = $"Credit terms Net 30 for {s.SaleNumber}",
+                CreatedAt = s.CreatedAt
+            };
+            newReceivables.Add(rec);
+
+            if (paidAmount > 0)
+            {
+                var payDate = DateTime.SpecifyKind(s.CreatedAt.AddDays(rng.Next(3, 20)), DateTimeKind.Utc);
+                if (payDate > today.AddHours(12)) payDate = today.AddHours(10);
+
+                newRecPayments.Add(new ReceivablePayment
+                {
+                    Id = Guid.NewGuid(),
+                    CustomerReceivableId = rec.Id,
+                    Amount = paidAmount,
+                    BalanceBefore = s.TotalAmount,
+                    BalanceAfter = rec.RemainingBalance,
+                    PaymentDate = payDate,
+                    PaymentMethod = PaymentMethod.OnlineBank,
+                    Reference = $"AR-PAY-{rng.Next(10000, 99999)}",
+                    Notes = status == ReceivableStatus.Paid ? "Full settlement" : "Partial installment",
+                    RecordedByUserId = s.UserId,
+                    CreatedAt = payDate
+                });
+            }
+        }
+
+        if (newReceivables.Count > 0)
+        {
+            await db.CustomerReceivables.AddRangeAsync(newReceivables);
+            await db.ReceivablePayments.AddRangeAsync(newRecPayments);
+            await db.SaveChangesAsync();
+        }
+        Console.WriteLine($"Added {newReceivables.Count} CustomerReceivables and {newRecPayments.Count} ReceivablePayments.");
+
+        // 3. Seed SaleCheques & BouncedChequeHistories for Cheque sales missing cheques
+        Console.WriteLine("\n=== 3. SEEDING SALE CHEQUES & BOUNCED HISTORY ===");
+        var existingChequeSaleIds = (await db.SaleCheques.Select(c => c.SaleId).ToListAsync()).ToHashSet();
+        var chequeSales = await db.Sales
+            .Include(s => s.Branch)
+            .Where(s => s.PaymentMethod == PaymentMethod.Cheque && s.Status == SaleStatus.Completed)
+            .OrderBy(s => s.CreatedAt)
+            .ToListAsync();
+
+        var newCheques = new List<SaleCheque>();
+        var newBounced = new List<BouncedChequeHistory>();
+        var chequeSeq = 1001;
+
+        foreach (var s in chequeSales)
+        {
+            if (existingChequeSaleIds.Contains(s.Id)) continue;
+
+            var maturity = DateTime.SpecifyKind(s.CreatedAt.AddDays(rng.Next(7, 45)), DateTimeKind.Utc);
+            var isRecent = s.CreatedAt >= today.AddDays(-5);
+
+            ChequeStatus cStatus;
+            if (isRecent || maturity > today)
+                cStatus = rng.Next(100) < 30 ? ChequeStatus.Deposited : ChequeStatus.Pending;
+            else
+            {
+                var r = rng.Next(100);
+                cStatus = r < 82 ? ChequeStatus.Cleared : r < 92 ? ChequeStatus.Deposited : ChequeStatus.Bounced;
+            }
+
+            var bankName = banks[rng.Next(banks.Length)];
+            var chqNum = $"CHK-2026-{chequeSeq++:D4}";
+            var chqId = Guid.NewGuid();
+
+            var chq = new SaleCheque
+            {
+                Id = chqId,
+                SaleId = s.Id,
+                Type = maturity.Date > s.CreatedAt.Date ? ChequeType.PostDated : ChequeType.Current,
+                Status = cStatus,
+                BankName = bankName,
+                Branch = s.Branch?.Name ?? "Main",
+                ChequeNumber = chqNum,
+                AccountName = s.CustomerName ?? "Corporate Client",
+                Amount = s.TotalAmount,
+                MaturityDate = maturity,
+                ClearedAt = cStatus == ChequeStatus.Cleared ? maturity.AddDays(1) : null,
+                BouncedAt = cStatus == ChequeStatus.Bounced ? maturity.AddDays(1) : null,
+                BounceReason = cStatus == ChequeStatus.Bounced ? "DAIF - Drawn Against Insufficient Funds" : null,
+                ProcessedByUserId = s.UserId,
+                CreatedAt = s.CreatedAt
+            };
+            newCheques.Add(chq);
+
+            if (cStatus == ChequeStatus.Bounced)
+            {
+                newBounced.Add(new BouncedChequeHistory
+                {
+                    Id = Guid.NewGuid(),
+                    SaleChequeId = chqId,
+                    ChequeNumber = chqNum,
+                    BankName = bankName,
+                    Branch = chq.Branch,
+                    CustomerName = chq.AccountName,
+                    CustomerId = s.CustomerId,
+                    InvoiceNumber = s.SaleNumber,
+                    Amount = chq.Amount,
+                    MaturityDate = maturity,
+                    BouncedDate = chq.BouncedAt ?? maturity.AddDays(1),
+                    Reason = chq.BounceReason!,
+                    PenaltyAmount = 500m,
+                    ProcessedByUserId = s.UserId,
+                    CreatedAt = chq.BouncedAt ?? maturity.AddDays(1)
+                });
+            }
+        }
+
+        if (newCheques.Count > 0)
+        {
+            await db.SaleCheques.AddRangeAsync(newCheques);
+            await db.BouncedChequeHistories.AddRangeAsync(newBounced);
+            await db.SaveChangesAsync();
+        }
+        Console.WriteLine($"Added {newCheques.Count} SaleCheques and {newBounced.Count} BouncedChequeHistories.");
+
+        // 4. Seed GoodsReturnSlips, GoodsReturnSlipItems & SalesReturnDeductions (including today)
+        Console.WriteLine("\n=== 4. SEEDING GOODS RETURN SLIPS (GRS) ===");
+        if (!await db.GoodsReturnSlips.AnyAsync())
+        {
+            var candidateSales = await db.Sales
+                .Include(s => s.Items)
+                .Where(s => s.Status == SaleStatus.Completed && (s.PaymentMethod == PaymentMethod.Cash || s.PaymentMethod == PaymentMethod.OnlineBank) && s.Items.Any())
+                .OrderByDescending(s => s.CreatedAt)
+                .Take(20)
+                .ToListAsync();
+
+            var grsReasons = new[] { "Wrong dimension ordered by client", "Excess quantity on site", "Grade substitution requested" };
+            var newGrs = new List<GoodsReturnSlip>();
+            var newGrsItems = new List<GoodsReturnSlipItem>();
+            var newDeductions = new List<SalesReturnDeduction>();
+            var grsIdx = 1;
+
+            foreach (var s in candidateSales.Take(12))
+            {
+                var saleItem = s.Items.First();
+                var returnQty = Math.Max(1, Math.Min(saleItem.Quantity, 1));
+                var returnTotal = Math.Round(returnQty * saleItem.SellingPriceAtSale, 2);
+                var returnDate = s.CreatedAt.Date == today.Date
+                    ? s.CreatedAt.AddMinutes(30)
+                    : DateTime.SpecifyKind(s.CreatedAt.AddDays(1), DateTimeKind.Utc);
+                if (returnDate > today.AddHours(15)) returnDate = today.AddHours(12);
+
+                var grsId = Guid.NewGuid();
+                var grs = new GoodsReturnSlip
+                {
+                    Id = grsId,
+                    GrsNumber = $"GRS-{returnDate:yyyyMMdd}-{grsIdx++:D3}",
+                    OriginalSaleId = s.Id,
+                    OriginalInvoiceNumber = s.SaleNumber,
+                    CustomerName = s.CustomerName ?? "Walk-in Client",
+                    OriginalSaleDate = s.CreatedAt,
+                    ProcessedByUserId = s.UserId,
+                    ReturnDate = returnDate,
+                    TotalReturnAmount = returnTotal,
+                    Reason = grsReasons[rng.Next(grsReasons.Length)],
+                    GoodConditionConfirmed = true,
+                    RefundMethod = s.PaymentMethod == PaymentMethod.Cash ? GrsRefundMethod.Cash : GrsRefundMethod.OnlineBank,
+                    WorkflowKind = GrsWorkflowKind.LegacyRefund,
+                    Status = GrsStatus.Completed,
+                    StockRestoredAt = returnDate,
+                    CreatedAt = returnDate
+                };
+
+                newGrs.Add(grs);
+                newGrsItems.Add(new GoodsReturnSlipItem
+                {
+                    Id = Guid.NewGuid(),
+                    GoodsReturnSlipId = grsId,
+                    SaleItemId = saleItem.Id,
+                    ProductId = saleItem.ProductId,
+                    ProductName = saleItem.ProductName,
+                    ProductSku = saleItem.ProductSku,
+                    Quantity = returnQty,
+                    SellingPriceAtSale = saleItem.SellingPriceAtSale,
+                    CostPriceAtSale = saleItem.CostPriceAtSale,
+                    UnitPrice = saleItem.UnitPrice,
+                    LineTotal = returnTotal,
+                    Condition = ReturnItemCondition.Good,
+                    CreatedAt = returnDate
+                });
+
+                newDeductions.Add(new SalesReturnDeduction
+                {
+                    Id = Guid.NewGuid(),
+                    GoodsReturnSlipId = grsId,
+                    OriginalSaleId = s.Id,
+                    OriginalInvoiceNumber = s.SaleNumber,
+                    DeductionDate = returnDate,
+                    OriginalSaleDate = s.CreatedAt,
+                    Amount = returnTotal,
+                    ProcessedByUserId = s.UserId,
+                    CreatedAt = returnDate
+                });
+
+                saleItem.ReturnedQuantity += returnQty;
+            }
+
+            await db.GoodsReturnSlips.AddRangeAsync(newGrs);
+            await db.GoodsReturnSlipItems.AddRangeAsync(newGrsItems);
+            await db.SalesReturnDeductions.AddRangeAsync(newDeductions);
+            await db.SaveChangesAsync();
+            Console.WriteLine($"Added {newGrs.Count} GoodsReturnSlips, {newGrsItems.Count} items, {newDeductions.Count} deductions.");
+        }
+
+        // 5. Seed SupplierContacts if empty
+        Console.WriteLine("\n=== 5. SEEDING SUPPLIER CONTACTS ===");
+        if (!await db.SupplierContacts.AnyAsync())
+        {
+            var suppliers = await db.Suppliers.ToListAsync();
+            var contacts = new List<SupplierContact>();
+            foreach (var sup in suppliers)
+            {
+                contacts.AddRange([
+                    new SupplierContact { Id = Guid.NewGuid(), SupplierId = sup.Id, Name = "Marco Villanueva", Role = SupplierContactRole.SalesRepresentative, Phone = "+63 917 555 0101", Email = "sales@" + (sup.Name.ToLower().Replace(" ", "")) + ".ph", IsPrimary = true },
+                    new SupplierContact { Id = Guid.NewGuid(), SupplierId = sup.Id, Name = "Clarisse Mendoza", Role = SupplierContactRole.Accounting, Phone = "+63 917 555 0102", Email = "billing@" + (sup.Name.ToLower().Replace(" ", "")) + ".ph", IsPrimary = false },
+                    new SupplierContact { Id = Guid.NewGuid(), SupplierId = sup.Id, Name = "Dante Soriano", Role = SupplierContactRole.Warehouse, Phone = "+63 917 555 0103", Email = "dispatch@" + (sup.Name.ToLower().Replace(" ", "")) + ".ph", IsPrimary = false }
+                ]);
+            }
+            await db.SupplierContacts.AddRangeAsync(contacts);
+            await db.SaveChangesAsync();
+            Console.WriteLine($"Added {contacts.Count} SupplierContacts.");
+        }
+
+        // 6. Seed StockReceivings & StockReceivingItems if empty
+        Console.WriteLine("\n=== 6. SEEDING STOCK RECEIVINGS ===");
+        if (!await db.StockReceivings.AnyAsync())
+        {
+            var supplier = await db.Suppliers.FirstOrDefaultAsync();
+            var products = await db.Products.Where(p => p.IsActive).Take(20).ToListAsync();
+            if (supplier != null && products.Count > 0)
+            {
+                var receivings = new List<StockReceiving>();
+                var recItems = new List<StockReceivingItem>();
+                for (var i = 0; i < branches.Count * 2; i++)
+                {
+                    var branch = branches[i % branches.Count];
+                    var delivDate = i >= branches.Count
+                        ? today.AddHours(9 + i)
+                        : DateTime.SpecifyKind(today.AddDays(-(10 + i * 5)), DateTimeKind.Utc);
+                    var srId = Guid.NewGuid();
+                    var isPending = i == branches.Count * 2 - 1;
+
+                    receivings.Add(new StockReceiving
+                    {
+                        Id = srId,
+                        ReceivingNumber = $"RCV-{delivDate:yyyyMMdd}-{i + 1:D3}",
+                        SupplierId = supplier.Id,
+                        ContainerNumber = $"MSCU-{482900 + i}",
+                        StockNumber = $"STK-2026-{100 + i}",
+                        ReferenceNumber = $"DR-SUP-{7000 + i}",
+                        DeliveryReceiptNumber = $"DR-{delivDate:MMdd}-{i + 1:D2}",
+                        DeliveryDate = delivDate,
+                        Status = isPending ? StockReceivingStatus.Pending : StockReceivingStatus.Approved,
+                        RequestedByUserId = owner.Id,
+                        ReviewedByUserId = isPending ? null : owner.Id,
+                        ReviewedAt = isPending ? null : delivDate.AddHours(2),
+                        BranchId = branch.Id,
+                        Notes = $"Mill delivery for {branch.Name} yard",
+                        CreatedAt = delivDate
+                    });
+
+                    for (var j = 0; j < 3; j++)
+                    {
+                        var p = products[(i * 3 + j) % products.Count];
+                        var qty = rng.Next(15, 50);
+                        recItems.Add(new StockReceivingItem
+                        {
+                            Id = Guid.NewGuid(),
+                            StockReceivingId = srId,
+                            ProductId = p.Id,
+                            Quantity = qty,
+                            ExpectedQuantity = qty,
+                            CostPrice = p.CostPrice > 0 ? p.CostPrice : 450m,
+                            SellingPrice = p.UnitPrice > 0 ? p.UnitPrice : 650m,
+                            Remarks = "Passed MTC inspection",
+                            CreatedAt = delivDate
+                        });
+                    }
+                }
+                await db.StockReceivings.AddRangeAsync(receivings);
+                await db.StockReceivingItems.AddRangeAsync(recItems);
+                await db.SaveChangesAsync();
+                Console.WriteLine($"Added {receivings.Count} StockReceivings and {recItems.Count} StockReceivingItems.");
+            }
+        }
+
+        // 7. Seed StockTransfers if empty
+        Console.WriteLine("\n=== 7. SEEDING STOCK TRANSFERS ===");
+        if (!await db.StockTransfers.AnyAsync() && branches.Count >= 2)
+        {
+            var batches = await db.ProductBatches.Take(10).ToListAsync();
+            var transfers = new List<StockTransfer>();
+            var statuses = new[] { "Completed", "Completed", "In_Transit", "Pending_Approval" };
+            for (var i = 0; i < 8; i++)
+            {
+                var src = branches[i % branches.Count];
+                var dst = branches[(i + 1) % branches.Count];
+                var status = statuses[i % statuses.Length];
+                var reqAt = i >= 6 ? today.AddHours(8 + i) : DateTime.SpecifyKind(today.AddDays(-(i * 4 + 2)), DateTimeKind.Utc);
+                var batch = batches.Count > 0 ? batches[i % batches.Count] : null;
+
+                transfers.Add(new StockTransfer
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    TransferNumber = $"TRF-{reqAt:yyyyMMdd}-{i + 1:D3}",
+                    BatchId = batch?.Id.ToString() ?? Guid.NewGuid().ToString(),
+                    HeatNumber = batch?.BatchCode ?? $"HT-2026-{300 + i}",
+                    SourceBranch = src.Name,
+                    DestinationBranch = dst.Name,
+                    WeightInTons = Math.Round((decimal)(rng.Next(2, 12) + rng.NextDouble()), 2),
+                    RequestedBy = owner.FullName,
+                    ApprovedBy = status == "Pending_Approval" ? null : owner.FullName,
+                    Status = status,
+                    Reason = $"Rebalancing stock allocation to {dst.Name}",
+                    TrackingNumber = status == "Pending_Approval" ? null : $"TRK-{202600 + i}",
+                    RequestedAt = reqAt,
+                    ShippedAt = status == "In_Transit" || status == "Completed" ? reqAt.AddHours(3) : null,
+                    CompletedAt = status == "Completed" ? reqAt.AddDays(1) : null
+                });
+            }
+            await db.StockTransfers.AddRangeAsync(transfers);
+            await db.SaveChangesAsync();
+            Console.WriteLine($"Added {transfers.Count} StockTransfers.");
+        }
+
+        // 8. Seed ExpenseVouchers if empty
+        Console.WriteLine("\n=== 8. SEEDING EXPENSE VOUCHERS ===");
+        if (!await db.ExpenseVouchers.AnyAsync())
+        {
+            var expCats = await db.ExpenseCategories.ToListAsync();
+            if (expCats.Count > 0)
+            {
+                var payees = new[] { "Davao Light & Power", "Petron Commercial Fleet", "Cebu Logistics Corp", "Mandaue Industrial Supply", "Mindanao Security Agency", "PLDT Enterprise" };
+                var vouchers = new List<ExpenseVoucher>();
+                for (var i = 0; i < 14; i++)
+                {
+                    var cat = expCats[i % expCats.Count];
+                    var expDate = i >= 12 ? DateOnly.FromDateTime(today) : DateOnly.FromDateTime(today.AddDays(-(i * 7 + 3)));
+                    var createdUtc = DateTime.SpecifyKind(expDate.ToDateTime(new TimeOnly(10, 0)), DateTimeKind.Utc);
+                    var isPaid = i < 12;
+
+                    vouchers.Add(new ExpenseVoucher
+                    {
+                        Id = Guid.NewGuid(),
+                        VoucherNumber = $"EV-{expDate:yyyyMMdd}-{i + 1:D3}",
+                        ExpenseDate = expDate,
+                        CategoryId = cat.Id,
+                        Payee = payees[i % payees.Length],
+                        Particulars = $"{cat.Name} operational billing for {expDate:MMM yyyy}",
+                        Amount = Math.Round((decimal)rng.Next(2500, 38000), 2),
+                        PaymentMethod = isPaid ? ExpensePaymentMethod.BankTransfer : ExpensePaymentMethod.Cash,
+                        Bank = isPaid ? "BDO Unibank" : null,
+                        ReferenceNumber = isPaid ? $"EVREF-{rng.Next(10000, 99999)}" : null,
+                        Status = isPaid ? ExpenseVoucherStatus.Paid : ExpenseVoucherStatus.Unpaid,
+                        CreatedByUserId = owner.Id,
+                        PaidByUserId = isPaid ? owner.Id : null,
+                        PaidAt = isPaid ? createdUtc.AddHours(4) : null,
+                        CreatedAt = createdUtc
+                    });
+                }
+                await db.ExpenseVouchers.AddRangeAsync(vouchers);
+                await db.SaveChangesAsync();
+                Console.WriteLine($"Added {vouchers.Count} ExpenseVouchers.");
+            }
+        }
+
+        Console.WriteLine("\n=== ALL EMPTY TABLES & TODAY'S SALES SEEDED SUCCESSFULLY ===");
+        return 0;
+    }
+
     private static async Task<int> SetPasswordAsync(WebApplication app, string[] args)
     {
         var email = GetOption(args, "--email")?.Trim().ToLowerInvariant();
@@ -451,8 +1093,9 @@ internal static class AdminCli
             Admin commands (run after deploy):
               admin set-password --email <email> --password <password>
               admin disable-demo-users
-              admin inspect
+              admin db-counts
               admin seed-sales [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--clear-existing]
+              admin seed-empty-and-today
             """);
         return 1;
     }

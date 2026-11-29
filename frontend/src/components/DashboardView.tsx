@@ -784,7 +784,6 @@ export function DashboardView({
                     <th style={{ textAlign: 'left', padding: '0.65rem 0.85rem', color: '#000000', fontWeight: 700, minWidth: '150px' }}>Share of Revenue</th>
                     <th style={{ textAlign: 'center', padding: '0.65rem 0.85rem', color: '#000000', fontWeight: 700 }}>Transactions</th>
                     <th style={{ textAlign: 'right', padding: '0.65rem 0.85rem', color: '#000000', fontWeight: 700 }}>Avg Ticket</th>
-                    <th style={{ textAlign: 'center', padding: '0.65rem 0.85rem', color: '#000000', fontWeight: 700 }}>Scope View</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -833,23 +832,6 @@ export function DashboardView({
                         </td>
                         <td style={{ textAlign: 'right', padding: '0.75rem 0.85rem', color: '#000000' }}>
                           {formatPHP(b.avgTicket)}
-                        </td>
-                        <td style={{ textAlign: 'center', padding: '0.75rem 0.85rem' }}>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            onClick={() => onSelectBranch(isSelected ? 'All' : b.branch)}
-                            style={{
-                              padding: '0.25rem 0.55rem',
-                              fontSize: '0.75rem',
-                              fontWeight: 600,
-                              background: isSelected ? '#0284C7' : '#FFFFFF',
-                              color: isSelected ? '#FFFFFF' : '#334155',
-                              borderColor: isSelected ? '#0284C7' : '#CBD5E1',
-                            }}
-                          >
-                            {isSelected ? 'View All' : 'Filter Scope'}
-                          </button>
                         </td>
                       </tr>
                     );
