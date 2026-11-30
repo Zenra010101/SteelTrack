@@ -176,6 +176,7 @@ export function OwnerForecastView({ selectedBranch = 'All' }: OwnerForecastViewP
 
   // Historical inspection & comparison toggle
   const [showHistorical, setShowHistorical] = useState<boolean>(true);
+  const [hoveredPointIdx, setHoveredPointIdx] = useState<number | null>(null);
 
   // The window we ask the API for:
   // When showHistorical is enabled, query 4 months back so historical and forward forecast series can be compared
@@ -1562,8 +1563,12 @@ export function OwnerForecastView({ selectedBranch = 'All' }: OwnerForecastViewP
                 No forecast rows for this selection.
               </div>
             ) : (
-              <div className="svg-chart-wrapper">
-                <svg viewBox="0 0 800 280" className="lstm-svg">
+              <div className="svg-chart-wrapper" style={{ position: 'relative' }}>
+                <svg
+                  viewBox="0 0 800 280"
+                  className="lstm-svg"
+                  onMouseLeave={() => setHoveredPointIdx(null)}
+                >
                   {/* Grid lines */}
                   {[0, 70, 140, 210, 280].map((y, idx) => (
                     <line
@@ -1624,55 +1629,139 @@ export function OwnerForecastView({ selectedBranch = 'All' }: OwnerForecastViewP
                     );
                   })()}
 
-                  {/* Data Circles & Value Labels */}
-                  {chartPoints.map((p, i) => (
-                    <g key={`${p.row.productId}-${p.row.month}`}>
-                      {i === dividerIndex && dividerIndex > 0 && (
-                        <line
-                          x1={p.x - 42}
-                          y1="10"
-                          x2={p.x - 42}
-                          y2="260"
-                          stroke="#D97706"
-                          strokeDasharray="4 2"
+                  {/* Data Circles, Value Labels & Hover Hit Targets */}
+                  {chartPoints.map((p, i) => {
+                    const isHovered = hoveredPointIdx === i;
+                    return (
+                      <g
+                        key={`${p.row.productId}-${p.row.month}`}
+                        onMouseEnter={() => setHoveredPointIdx(i)}
+                        style={{ cursor: 'pointer' }}
+                      >
+                        {i === dividerIndex && dividerIndex > 0 && (
+                          <line
+                            x1={p.x - 42}
+                            y1="10"
+                            x2={p.x - 42}
+                            y2="260"
+                            stroke="#D97706"
+                            strokeDasharray="4 2"
+                          />
+                        )}
+
+                        {isHovered && (
+                          <line
+                            x1={p.x}
+                            y1="12"
+                            x2={p.x}
+                            y2="255"
+                            stroke="#94A3B8"
+                            strokeWidth="1.5"
+                            strokeDasharray="3 3"
+                          />
+                        )}
+
+                        {p.yActual !== null && (
+                          <circle
+                            cx={p.x}
+                            cy={p.yActual}
+                            r={isHovered ? 7 : 5}
+                            fill="#059669"
+                            stroke="#FFFFFF"
+                            strokeWidth={isHovered ? 2 : 0}
+                          />
+                        )}
+
+                        <circle
+                          cx={p.x}
+                          cy={p.yPred}
+                          r={isHovered ? 7 : 5}
+                          fill="#0284C7"
+                          stroke="#FFFFFF"
+                          strokeWidth="2"
                         />
-                      )}
 
-                      {p.yActual !== null && <circle cx={p.x} cy={p.yActual} r="5" fill="#059669" />}
+                        <text
+                          x={p.x}
+                          y={p.yPred - 12}
+                          textAnchor="middle"
+                          fill={p.isForecast ? '#0284C7' : '#475569'}
+                          fontSize="11"
+                          fontWeight="700"
+                        >
+                          {p.row.predictedQuantity}
+                        </text>
 
-                      <circle
-                        cx={p.x}
-                        cy={p.yPred}
-                        r="5"
-                        fill="#0284C7"
-                        stroke="#FFFFFF"
-                        strokeWidth="2"
-                      />
+                        <text
+                          x={p.x}
+                          y="275"
+                          textAnchor="middle"
+                          fill={p.isCurrent ? '#059669' : p.isForecast ? '#0284C7' : '#64748B'}
+                          fontSize="11"
+                          fontWeight="700"
+                        >
+                          {monthLabel(p.row.month)}{p.isCurrent ? ' (Current)' : ''}
+                        </text>
 
-                      <text
-                        x={p.x}
-                        y={p.yPred - 12}
-                        textAnchor="middle"
-                        fill={p.isForecast ? '#0284C7' : '#475569'}
-                        fontSize="11"
-                        fontWeight="700"
-                      >
-                        {p.row.predictedQuantity}
-                      </text>
-
-                      <text
-                        x={p.x}
-                        y="275"
-                        textAnchor="middle"
-                        fill={p.isCurrent ? '#059669' : p.isForecast ? '#0284C7' : '#64748B'}
-                        fontSize="11"
-                        fontWeight="700"
-                      >
-                        {monthLabel(p.row.month)}{p.isCurrent ? ' (Current)' : ''}
-                      </text>
-                    </g>
-                  ))}
+                        {/* Invisible wide hit target for smooth column hovering */}
+                        <rect
+                          x={p.x - 35}
+                          y={0}
+                          width={70}
+                          height={280}
+                          fill="transparent"
+                        />
+                      </g>
+                    );
+                  })}
                 </svg>
+
+                {/* Hover Tooltip showing Actual Units Sold & Forecast */}
+                {hoveredPointIdx !== null && chartPoints[hoveredPointIdx] && (() => {
+                  const pt = chartPoints[hoveredPointIdx];
+                  const leftPct = Math.min(82, Math.max(18, (pt.x / 800) * 100));
+                  return (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        top: '10px',
+                        left: `${leftPct}%`,
+                        transform: 'translateX(-50%)',
+                        background: '#0F172A',
+                        color: '#FFFFFF',
+                        padding: '0.55rem 0.8rem',
+                        borderRadius: '8px',
+                        fontSize: '0.78rem',
+                        boxShadow: '0 8px 20px rgba(15, 23, 42, 0.25)',
+                        pointerEvents: 'none',
+                        zIndex: 10,
+                        minWidth: '185px',
+                        lineHeight: 1.5,
+                      }}
+                    >
+                      <div style={{ fontWeight: 700, borderBottom: '1px solid rgba(255,255,255,0.15)', paddingBottom: '0.25rem', marginBottom: '0.3rem' }}>
+                        {monthLabel(pt.row.month)}{pt.isCurrent ? ' (Current)' : pt.isForecast ? ' (Forecast)' : ''}
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem' }}>
+                        <span style={{ color: '#6EE7B7', fontWeight: 600 }}>Actual Units Sold:</span>
+                        <strong>
+                          {pt.isForecast && pt.row.actualQuantity === 0
+                            ? '—'
+                            : `${pt.row.actualQuantity.toLocaleString()} units`}
+                        </strong>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem' }}>
+                        <span style={{ color: '#7DD3FC', fontWeight: 600 }}>Forecasted Demand:</span>
+                        <strong>{pt.row.predictedQuantity.toLocaleString()} units</strong>
+                      </div>
+                      {pt.isForecast && (
+                        <div style={{ fontSize: '0.7rem', color: '#CBD5E1', marginTop: '0.2rem' }}>
+                          Range: {pt.row.confidenceLower.toLocaleString()} – {pt.row.confidenceUpper.toLocaleString()} units
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </div>
