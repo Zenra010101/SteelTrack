@@ -28,6 +28,7 @@ internal static class AdminCli
             "seed-sales" => await SeedSalesAsync(app, args),
             "seed-empty-and-today" => await SeedEmptyAndTodayAsync(app),
             "seed-today-and-stock" => await SeedTodayAndStockAsync(app, args),
+            "seed-today-all-products" => await SeedTodayAllProductsAsync(app, args),
             _ => PrintUsage()
         };
     }
@@ -1327,6 +1328,279 @@ internal static class AdminCli
         return 0;
     }
 
+    private static async Task<int> SeedTodayAllProductsAsync(WebApplication app, string[] args)
+    {
+        var dateStr = GetOption(args, "--date") ?? "2026-12-01";
+        if (!DateTime.TryParse(dateStr, out var targetDate))
+            targetDate = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        else
+            targetDate = DateTime.SpecifyKind(targetDate.Date, DateTimeKind.Utc);
+
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var rng = new Random(20261201);
+
+        var branches = await db.Branches.Where(b => b.IsActive).OrderBy(b => b.Name).ToListAsync();
+        var users = await db.Users.Include(u => u.Role).Where(u => u.IsActive).ToListAsync();
+        var customers = await db.Customers.Where(c => c.IsActive && !c.IsBlocked).ToListAsync();
+        var owner = users.FirstOrDefault(u => u.Role?.Name == "Owner") ?? users.First();
+        var banks = new[] { "BDO Unibank", "BPI", "Metrobank", "Security Bank", "UnionBank", "RCBC" };
+
+        var existingNumbers = (await db.Sales
+            .Where(s => s.CreatedAt >= targetDate && s.CreatedAt < targetDate.AddDays(1))
+            .Select(s => s.SaleNumber)
+            .ToListAsync()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var activeBatches = await db.ProductBatches
+            .Where(b => b.IsActive && b.BranchId != null)
+            .ToListAsync();
+        var batchLookup = activeBatches
+            .GroupBy(b => (b.BranchId!.Value, b.ProductId))
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.Quantity).First());
+
+        Console.WriteLine($"=== SEEDING TODAY'S TRANSACTIONS ({targetDate:yyyy-MM-dd}) FOR ALL BRANCH PRODUCTS (1-10 QTY, 12% VAT) ===");
+
+        var totalSales = 0;
+        var totalItems = 0;
+        var totalVat = 0m;
+        var totalRevenue = 0m;
+        var chqSeq = 5001;
+
+        foreach (var branch in branches)
+        {
+            var existingBranchCount = await db.Sales.CountAsync(s =>
+                s.BranchId == branch.Id && s.CreatedAt >= targetDate && s.CreatedAt < targetDate.AddDays(1));
+            if (existingBranchCount >= 100)
+            {
+                Console.WriteLine($"Branch {branch.Name} ({branch.Code}): already has {existingBranchCount} sales for {targetDate:yyyy-MM-dd}, skipping.");
+                continue;
+            }
+
+            var bps = await db.BranchProducts
+                .Include(bp => bp.Product)
+                .Where(bp => bp.BranchId == branch.Id && bp.IsActive && bp.Product != null && bp.Product.IsActive)
+                .ToListAsync();
+
+            if (bps.Count == 0) continue;
+
+            // Shuffle products deterministically
+            bps = bps.OrderBy(_ => rng.Next()).ToList();
+
+            var branchUsers = users.Where(u => u.BranchId == branch.Id).ToList();
+            var cashier = branchUsers.FirstOrDefault(u => u.Role?.Name == "Cashier")
+                          ?? branchUsers.FirstOrDefault(u => u.Role?.Name == "Branch Manager")
+                          ?? branchUsers.FirstOrDefault()
+                          ?? owner;
+            var bCode = string.IsNullOrWhiteSpace(branch.Code) ? "BR" : branch.Code.Trim().ToUpperInvariant();
+
+            var branchSales = new List<Sale>();
+            var branchItems = new List<SaleItem>();
+            var branchPayments = new List<SalePayment>();
+            var branchInvTx = new List<InventoryTransaction>();
+            var branchReceivables = new List<CustomerReceivable>();
+            var branchCheques = new List<SaleCheque>();
+            var coveredProductIds = new HashSet<Guid>();
+
+            const int itemsPerReceipt = 5;
+            var sIdx = 1;
+
+            for (var offset = 0; offset < bps.Count; offset += itemsPerReceipt)
+            {
+                var saleNumber = $"S{targetDate:yyyyMMdd}-{bCode}-{sIdx:D3}";
+                while (existingNumbers.Contains(saleNumber))
+                {
+                    sIdx++;
+                    saleNumber = $"S{targetDate:yyyyMMdd}-{bCode}-{sIdx:D3}";
+                }
+                existingNumbers.Add(saleNumber);
+                sIdx++;
+
+                var saleId = Guid.NewGuid();
+                // Times spread between 01:00 UTC (09:00 PHT) and 05:30 UTC (13:30 PHT)
+                var saleDateUtc = targetDate.AddMinutes(rng.Next(60, 330)).AddSeconds(rng.Next(0, 60));
+
+                var chunk = bps.Skip(offset).Take(itemsPerReceipt).ToList();
+                var saleItems = new List<SaleItem>();
+
+                foreach (var bp in chunk)
+                {
+                    coveredProductIds.Add(bp.ProductId);
+
+                    var unitPrice = bp.SellingPrice > 0
+                        ? bp.SellingPrice
+                        : (bp.Product.UnitPrice > 0 ? bp.Product.UnitPrice : 750m);
+                    var costPrice = bp.DefaultCostPrice > 0
+                        ? bp.DefaultCostPrice
+                        : (bp.Product.CostPrice > 0 ? bp.Product.CostPrice : Math.Round(unitPrice * 0.68m, 2, MidpointRounding.AwayFromZero));
+
+                    var qty = rng.Next(1, 11); // 1 to 10 qty (tons) per product
+                    var lineTotal = Math.Round(qty * unitPrice, 2, MidpointRounding.AwayFromZero);
+                    var profit = Math.Round(lineTotal - (qty * costPrice), 2, MidpointRounding.AwayFromZero);
+
+                    batchLookup.TryGetValue((branch.Id, bp.ProductId), out var batch);
+                    var stockBefore = batch?.Quantity ?? 50;
+                    if (batch != null && batch.Quantity > qty)
+                        batch.Quantity -= qty;
+
+                    var item = new SaleItem
+                    {
+                        Id = Guid.NewGuid(),
+                        SaleId = saleId,
+                        ProductId = bp.ProductId,
+                        ProductBatchId = batch?.Id,
+                        BatchCodeAtSale = batch?.BatchCode,
+                        ProductName = bp.Product.Name,
+                        ProductSku = bp.Product.Sku,
+                        Quantity = qty,
+                        UnitPrice = unitPrice,
+                        SellingPriceAtSale = unitPrice,
+                        CostPriceAtSale = costPrice,
+                        ProfitAmount = profit,
+                        Discount = 0,
+                        LineTotal = lineTotal,
+                        CreatedAt = saleDateUtc
+                    };
+                    saleItems.Add(item);
+                    branchItems.Add(item);
+
+                    branchInvTx.Add(new InventoryTransaction
+                    {
+                        Id = Guid.NewGuid(),
+                        ProductId = bp.ProductId,
+                        ProductBatchId = batch?.Id,
+                        Type = InventoryTransactionType.Sale,
+                        Quantity = -qty,
+                        StockBefore = stockBefore,
+                        StockAfter = Math.Max(0, stockBefore - qty),
+                        Reference = saleNumber,
+                        Notes = $"POS Sale at {branch.Name}",
+                        UserId = cashier.Id,
+                        CreatedAt = saleDateUtc
+                    });
+                }
+
+                var subTotal = saleItems.Sum(it => it.LineTotal);
+                var taxAmount = Math.Round(subTotal * 0.12m, 2, MidpointRounding.AwayFromZero);
+                var totalAmount = subTotal + taxAmount;
+                var grossProfit = saleItems.Sum(it => it.ProfitAmount);
+
+                var payRoll = rng.Next(100);
+                PaymentMethod method = payRoll < 45 ? PaymentMethod.Cash
+                    : payRoll < 70 ? PaymentMethod.OnlineBank
+                    : payRoll < 85 ? PaymentMethod.QRPH
+                    : payRoll < 94 ? PaymentMethod.Charged
+                    : PaymentMethod.Cheque;
+
+                string custName = "Walk-in Client";
+                Guid? custId = null;
+                if (customers.Count > 0 && (method == PaymentMethod.Charged || method == PaymentMethod.Cheque || rng.Next(100) < 65))
+                {
+                    var c = customers[rng.Next(customers.Count)];
+                    custName = c.Name;
+                    custId = c.Id;
+                }
+
+                var sale = new Sale
+                {
+                    Id = saleId,
+                    SaleNumber = saleNumber,
+                    UserId = cashier.Id,
+                    BranchId = branch.Id,
+                    SubTotal = subTotal,
+                    DiscountPercent = 0,
+                    DiscountAmount = 0,
+                    TaxMode = SaleTaxMode.Vat12,
+                    TaxTypeLabel = "VAT 12%",
+                    TaxRate = 0.12m,
+                    TaxAmount = taxAmount,
+                    WithholdingAmount = 0,
+                    TotalAmount = totalAmount,
+                    GrossProfit = grossProfit,
+                    AmountPaid = method == PaymentMethod.Charged || method == PaymentMethod.Cheque ? 0 : totalAmount,
+                    ChangeAmount = 0,
+                    PaymentMethod = method,
+                    Status = SaleStatus.Completed,
+                    CustomerName = custName,
+                    CustomerId = custId,
+                    CreatedAt = saleDateUtc
+                };
+
+                var payment = new SalePayment
+                {
+                    Id = Guid.NewGuid(),
+                    SaleId = saleId,
+                    Method = method,
+                    Amount = totalAmount,
+                    DatePaid = saleDateUtc,
+                    BankName = method == PaymentMethod.OnlineBank ? banks[rng.Next(banks.Length)] : null,
+                    BankReferenceNumber = method == PaymentMethod.OnlineBank ? $"REF-{rng.Next(100000, 999999)}" : null,
+                    QrphReference = method == PaymentMethod.QRPH ? $"QR-{rng.Next(100000, 999999)}" : null,
+                    CreatedAt = saleDateUtc
+                };
+
+                if (method == PaymentMethod.Charged)
+                {
+                    branchReceivables.Add(new CustomerReceivable
+                    {
+                        Id = Guid.NewGuid(),
+                        SaleId = saleId,
+                        CustomerId = custId,
+                        CustomerName = custName,
+                        TotalAmount = totalAmount,
+                        PaidAmount = 0,
+                        RemainingBalance = totalAmount,
+                        DueDate = saleDateUtc.AddDays(30),
+                        Status = ReceivableStatus.Unpaid,
+                        Notes = $"Credit terms Net 30 for {saleNumber}",
+                        CreatedAt = saleDateUtc
+                    });
+                }
+                else if (method == PaymentMethod.Cheque)
+                {
+                    branchCheques.Add(new SaleCheque
+                    {
+                        Id = Guid.NewGuid(),
+                        SaleId = saleId,
+                        Type = ChequeType.PostDated,
+                        Status = ChequeStatus.Pending,
+                        BankName = banks[rng.Next(banks.Length)],
+                        Branch = branch.Name,
+                        ChequeNumber = $"CHK-2026-{chqSeq++:D4}",
+                        AccountName = custName,
+                        Amount = totalAmount,
+                        MaturityDate = saleDateUtc.AddDays(15),
+                        ProcessedByUserId = cashier.Id,
+                        CreatedAt = saleDateUtc
+                    });
+                }
+
+                branchSales.Add(sale);
+                branchPayments.Add(payment);
+            }
+
+            await db.Sales.AddRangeAsync(branchSales);
+            await db.SaleItems.AddRangeAsync(branchItems);
+            await db.SalePayments.AddRangeAsync(branchPayments);
+            await db.InventoryTransactions.AddRangeAsync(branchInvTx);
+            if (branchReceivables.Count > 0) await db.CustomerReceivables.AddRangeAsync(branchReceivables);
+            if (branchCheques.Count > 0) await db.SaleCheques.AddRangeAsync(branchCheques);
+            await db.SaveChangesAsync();
+
+            var branchVat = branchSales.Sum(s => s.TaxAmount);
+            var branchRev = branchSales.Sum(s => s.TotalAmount);
+            totalSales += branchSales.Count;
+            totalItems += branchItems.Count;
+            totalVat += branchVat;
+            totalRevenue += branchRev;
+
+            Console.WriteLine($"Branch {branch.Name} ({branch.Code}): {branchSales.Count} sales, {coveredProductIds.Count}/{bps.Count} distinct products sold (1-10 qty), VAT: PHP {branchVat:N2}, Total: PHP {branchRev:N2}");
+        }
+
+        Console.WriteLine($"\n=== COMPLETE ({targetDate:yyyy-MM-dd}) ===");
+        Console.WriteLine($"Total Sales: {totalSales:N0} | Total Items: {totalItems:N0} | Total VAT (12%): PHP {totalVat:N2} | Total Revenue: PHP {totalRevenue:N2}");
+        return 0;
+    }
+
     private static async Task<int> SetPasswordAsync(WebApplication app, string[] args)
     {
         var email = GetOption(args, "--email")?.Trim().ToLowerInvariant();
@@ -1387,6 +1661,7 @@ internal static class AdminCli
               admin seed-sales [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--clear-existing]
               admin seed-empty-and-today
               admin seed-today-and-stock [--qty 50]
+              admin seed-today-all-products [--date YYYY-MM-DD]
             """);
         return 1;
     }

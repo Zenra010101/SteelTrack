@@ -21,6 +21,8 @@ public class Customer : BaseEntity
     public bool IsActive { get; set; } = true;
     public bool IsBlocked { get; set; }
     public bool IsBlacklisted { get; set; }
+    public Guid? BranchId { get; set; }
+    public Branch? Branch { get; set; }
     public Guid? CreatedByUserId { get; set; }
     public User? CreatedByUser { get; set; }
     public ICollection<CustomerReceivable> Receivables { get; set; } = [];

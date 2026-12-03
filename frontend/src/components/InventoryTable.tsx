@@ -208,7 +208,7 @@ export function InventoryTable({
                 b.productName || 'Steel Product',
                 b.grade || 'Standard',
                 b.stockQuantity ?? b.currentStock ?? b.weightInTons ?? 0,
-                b.unitOfMeasure || (b.weightInTons ? 't' : 'pc'),
+                b.unitOfMeasure && !/^pcs?$/i.test(b.unitOfMeasure) ? b.unitOfMeasure : (b.weightInTons ? 't' : ''),
                 b.dimensions || b.size || 'Standard',
                 b.sellingPrice ? `₱${Number(b.sellingPrice).toLocaleString()}` : '—',
                 b.status || 'Available',
@@ -268,7 +268,7 @@ export function InventoryTable({
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                         <span style={{ fontWeight: 700, color: isLowStock ? '#DC2626' : '#0F172A', fontSize: '0.9rem' }}>
-                          {stockQty} {bAny.unitOfMeasure || (b.weightInTons ? 't' : 'pc')}
+                          {stockQty}{bAny.unitOfMeasure && !/^pcs?$/i.test(bAny.unitOfMeasure) ? ` ${bAny.unitOfMeasure}` : ''}
                         </span>
                       </div>
                       {isLowStock ? (
@@ -706,7 +706,7 @@ export function InventoryTable({
               const prodName = bAny.productName || 'Steel Product';
               const sku = bAny.sku || selectedRestockBatch.heatNumber || 'N/A';
               const currentStock = Number(bAny.stockQuantity ?? bAny.currentStock ?? selectedRestockBatch.weightInTons ?? 0);
-              const uom = bAny.unitOfMeasure || (selectedRestockBatch.weightInTons ? 't' : 'pc');
+              const uom = bAny.unitOfMeasure && !/^pcs?$/i.test(bAny.unitOfMeasure) ? bAny.unitOfMeasure : '';
 
               return (
                 <div style={{ background: '#F8FAFC', padding: '1rem', borderRadius: '8px', marginBottom: '1.25rem', border: '1px solid #E2E8F0' }}>

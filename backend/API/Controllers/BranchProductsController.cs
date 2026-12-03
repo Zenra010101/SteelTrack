@@ -123,16 +123,18 @@ public class BranchProductsController : ControllerBase
             query = query.Where(bp => bp.Product.StockQuantity <= 20 || bp.Product.StockQuantity <= bp.ReorderLevel);
         }
 
-        var results = await query
+        var rawResults = await query
             .OrderBy(bp => bp.Branch.Name)
             .ThenBy(bp => bp.Product.Name)
             .Select(bp => new
             {
                 id = bp.Id.ToString(),
-                branchId = bp.BranchId.ToString(),
+                branchId = bp.BranchId,
+                branchIdStr = bp.BranchId.ToString(),
                 branchName = bp.Branch.Name,
                 branchCode = bp.Branch.Code,
-                productId = bp.ProductId.ToString(),
+                productId = bp.ProductId,
+                productIdStr = bp.ProductId.ToString(),
                 sku = bp.Product.Sku,
                 productName = bp.Product.Name,
                 description = bp.Product.Description,
@@ -147,11 +149,9 @@ public class BranchProductsController : ControllerBase
                 unitPrice = bp.SellingPrice,
                 costPrice = bp.DefaultCostPrice,
                 reorderLevel = bp.ReorderLevel,
-                stockQuantity = (int)bp.Product.StockQuantity,
-                currentStock = (int)bp.Product.StockQuantity,
+                productStockFallback = (int)bp.Product.StockQuantity,
                 isAvailable = bp.IsAvailable,
                 isActive = bp.IsActive,
-                status = !bp.IsActive ? "Shipped" : (!bp.IsAvailable ? "Reserved" : (bp.Product.StockQuantity <= 0 ? "Shipped" : (bp.Product.StockQuantity <= bp.ReorderLevel ? "QualityCheck" : "Available"))),
                 halfPrice = bp.HalfPrice,
                 quarterPrice = bp.QuarterPrice,
                 threeQuarterPrice = bp.ThreeQuarterPrice,
@@ -160,6 +160,63 @@ public class BranchProductsController : ControllerBase
                 updatedAt = bp.UpdatedAt
             })
             .ToListAsync(cancellationToken);
+
+        // Compute branch-specific available stock from ProductBatches (matching StockTransfersController validation)
+        var batchTotals = await _context.ProductBatches
+            .AsNoTracking()
+            .Where(pb => pb.IsActive && pb.Quantity > 0)
+            .GroupBy(pb => new { pb.BranchId, pb.ProductId })
+            .Select(g => new { g.Key.BranchId, g.Key.ProductId, TotalQty = g.Sum(x => x.Quantity) })
+            .ToListAsync(cancellationToken);
+
+        var branchStockMap = batchTotals
+            .Where(x => x.BranchId.HasValue)
+            .ToDictionary(x => (x.BranchId!.Value, x.ProductId), x => x.TotalQty);
+
+        var legacyStockMap = batchTotals
+            .Where(x => !x.BranchId.HasValue)
+            .ToDictionary(x => x.ProductId, x => x.TotalQty);
+
+        var results = rawResults.Select(r =>
+        {
+            var hasBranchBatch = branchStockMap.TryGetValue((r.branchId, r.productId), out var branchQty);
+            var legacyQty = legacyStockMap.GetValueOrDefault(r.productId, 0);
+            var actualStock = hasBranchBatch ? branchQty + legacyQty : (legacyQty > 0 ? legacyQty : r.productStockFallback);
+
+            return new
+            {
+                id = r.id,
+                branchId = r.branchIdStr,
+                branchName = r.branchName,
+                branchCode = r.branchCode,
+                productId = r.productIdStr,
+                sku = r.sku,
+                productName = r.productName,
+                description = r.description,
+                barcode = r.barcode,
+                grade = r.grade,
+                size = r.size,
+                thickness = r.thickness,
+                length = r.length,
+                unitOfMeasure = r.unitOfMeasure,
+                sellingPrice = r.sellingPrice,
+                defaultCostPrice = r.defaultCostPrice,
+                unitPrice = r.unitPrice,
+                costPrice = r.costPrice,
+                reorderLevel = r.reorderLevel,
+                stockQuantity = actualStock,
+                currentStock = actualStock,
+                isAvailable = r.isAvailable,
+                isActive = r.isActive,
+                status = !r.isActive ? "Shipped" : (!r.isAvailable ? "Reserved" : (actualStock <= 0 ? "Shipped" : (actualStock <= r.reorderLevel ? "QualityCheck" : "Available"))),
+                halfPrice = r.halfPrice,
+                quarterPrice = r.quarterPrice,
+                threeQuarterPrice = r.threeQuarterPrice,
+                categoryName = r.categoryName,
+                createdAt = r.createdAt,
+                updatedAt = r.updatedAt
+            };
+        }).ToList();
 
         return Ok(new
         {

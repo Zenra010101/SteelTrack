@@ -1,9 +1,26 @@
-import { useState, useEffect, useCallback } from 'react';
-import { Plus, CheckCircle, Clock, Truck, ArrowRightLeft, X, AlertCircle, Ban, Check } from 'lucide-react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import {
+  Plus,
+  CheckCircle,
+  Clock,
+  Truck,
+  ArrowRightLeft,
+  X,
+  AlertCircle,
+  Ban,
+  Check,
+  Search,
+  Loader2,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  ChevronDown,
+} from 'lucide-react';
 import { fetchTransfers, createTransferRequest, updateTransferStatus, fetchBranchProducts } from '../services/api';
 import { TableExportButtons } from './TableExportButtons';
 import type { StockTransferRequest, TransferStatus } from '../types/transfer';
-import { BranchLocation } from '../types/auth';
+import { BranchLocation, UserRole } from '../types/auth';
 import type { BranchProductItem } from '../types/steel';
 
 /** Preset urgency tier baked into the transfer request form. */
@@ -31,6 +48,7 @@ function branchLabelFor(code: string): string {
 interface InterBranchTransferViewProps {
   currentBranch?: BranchLocation;
   currentUserName: string;
+  userRole?: UserRole;
 }
 
 export interface TransferManifestItem {
@@ -43,7 +61,9 @@ export interface TransferManifestItem {
 export function InterBranchTransferView({
   currentBranch,
   currentUserName,
+  userRole,
 }: InterBranchTransferViewProps) {
+  const isOwner = userRole === UserRole.Owner;
   const [transfers, setTransfers] = useState<StockTransferRequest[]>([]);
   const [products, setProducts] = useState<BranchProductItem[]>([]);
   const [selectedProductId, setSelectedProductId] = useState<string>('');
@@ -54,7 +74,29 @@ export function InterBranchTransferView({
   const [formError, setFormError] = useState<string>('');
   const [statusError, setStatusError] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadingProducts, setLoadingProducts] = useState<boolean>(false);
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
+
+  // Explicit search & pagination state for transfers table
+  const [searchInput, setSearchInput] = useState<string>('');
+  const [appliedSearch, setAppliedSearch] = useState<string>('');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const pageSize = 20;
+
+  // Searchable product dropdown state in modal
+  const [productSearchQuery, setProductSearchQuery] = useState<string>('');
+  const [isProductDropdownOpen, setIsProductDropdownOpen] = useState<boolean>(false);
+  const productDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (productDropdownRef.current && !productDropdownRef.current.contains(event.target as Node)) {
+        setIsProductDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   // Route selection state — initialized to official system branches (Mandaue, Cebu, Davao, Cagayan)
   const [sourceBranch, setSourceBranch] = useState<BranchLocation>(currentBranch ?? BranchLocation.Mandaue);
@@ -83,6 +125,7 @@ export function InterBranchTransferView({
 
   // Dynamically load sender branch's real-time inventory
   const loadSourceBranchInventory = useCallback(async (branch: BranchLocation) => {
+    setLoadingProducts(true);
     try {
       const invResult = await fetchBranchProducts(undefined, undefined, undefined, false, branch);
       setProducts(invResult.data);
@@ -96,12 +139,65 @@ export function InterBranchTransferView({
       }
     } catch (err) {
       console.error('Failed to load sender branch inventory:', err);
+    } finally {
+      setLoadingProducts(false);
     }
   }, []);
 
   useEffect(() => {
     loadTransfersAndInventory();
   }, [loadTransfersAndInventory]);
+
+  // Filtered & paginated transfers
+  const filteredTransfers = useMemo(() => {
+    const q = appliedSearch.trim().toLowerCase();
+    if (!q) return transfers;
+    return transfers.filter((tr) => {
+      return (
+        (tr.transferNumber || tr.id || '').toLowerCase().includes(q) ||
+        branchLabelFor(tr.sourceBranch).toLowerCase().includes(q) ||
+        branchLabelFor(tr.destinationBranch).toLowerCase().includes(q) ||
+        (tr.heatNumber || '').toLowerCase().includes(q) ||
+        (tr.grade || '').toLowerCase().includes(q) ||
+        (tr.requestedBy || '').toLowerCase().includes(q) ||
+        (tr.status || '').toLowerCase().includes(q)
+      );
+    });
+  }, [transfers, appliedSearch]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [appliedSearch, currentBranch]);
+
+  const totalItems = filteredTransfers.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const pagedTransfers = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredTransfers.slice(start, start + pageSize);
+  }, [filteredTransfers, safePage]);
+
+  const filteredModalProducts = useMemo(() => {
+    const q = productSearchQuery.trim().toLowerCase();
+    if (!q) return products;
+    return products.filter((p) => {
+      return (
+        (p.productName || '').toLowerCase().includes(q) ||
+        (p.sku || '').toLowerCase().includes(q) ||
+        (p.grade || '').toLowerCase().includes(q)
+      );
+    });
+  }, [products, productSearchQuery]);
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setAppliedSearch(searchInput.trim());
+  };
+
+  const handleClearSearch = () => {
+    setSearchInput('');
+    setAppliedSearch('');
+  };
 
   // Selected product object
   const activeProduct = products.find((p) => p.id === selectedProductId);
@@ -318,11 +414,66 @@ export function InterBranchTransferView({
               tr.status,
             ])}
           />
-          <button className="btn-primary" onClick={handleOpenModal}>
-            <Plus size={18} /> Request Stock Transfer
-          </button>
+          {!isOwner && (
+            <button className="btn-primary" onClick={handleOpenModal}>
+              <Plus size={18} /> Stock Transfer
+            </button>
+          )}
         </div>
       </div>
+
+      {/* SEARCH BAR (Triggers on Enter or Search Button Click) */}
+      <form
+        onSubmit={handleSearchSubmit}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '0.5rem',
+          marginBottom: '1rem',
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ position: 'relative', flex: '1 1 300px', maxWidth: '460px' }}>
+          <Search
+            size={16}
+            style={{
+              position: 'absolute',
+              left: '0.75rem',
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: '#64748B',
+            }}
+          />
+          <input
+            type="text"
+            placeholder="Search transfer #, branch, batch/SKU, grade, or requester..."
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            style={{
+              width: '100%',
+              padding: '0.55rem 0.75rem 0.55rem 2.25rem',
+              borderRadius: '6px',
+              border: '1px solid #CBD5E1',
+              background: '#FFFFFF',
+              color: '#0F172A',
+              fontSize: '0.85rem',
+            }}
+          />
+        </div>
+        <button type="submit" className="btn-primary" style={{ padding: '0.55rem 1rem', fontSize: '0.85rem' }}>
+          <Search size={15} /> Search
+        </button>
+        {appliedSearch && (
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={handleClearSearch}
+            style={{ padding: '0.55rem 0.85rem', fontSize: '0.85rem' }}
+          >
+            Clear
+          </button>
+        )}
+      </form>
 
       {statusError && (
         <div style={{ margin: '0 0 1rem 0', padding: '0.75rem 1rem', background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', color: '#DC2626', fontSize: '0.85rem', fontWeight: 600 }}>
@@ -348,17 +499,19 @@ export function InterBranchTransferView({
             {loading ? (
               <tr>
                 <td colSpan={7} style={{ padding: '2rem', textAlign: 'center', color: '#000000' }}>
-                  Loading stock transfer manifests...
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <Loader2 size={18} className="animate-spin" /> Loading stock transfer manifests...
+                  </div>
                 </td>
               </tr>
-            ) : transfers.length === 0 ? (
+            ) : pagedTransfers.length === 0 ? (
               <tr>
                 <td colSpan={7} style={{ padding: '2rem', textAlign: 'center', color: '#000000' }}>
-                  No active stock transfers found for this branch.
+                  No stock transfers found{appliedSearch ? ` matching "${appliedSearch}"` : ' for this branch'}.
                 </td>
               </tr>
             ) : (
-              transfers.map((tr) => (
+              pagedTransfers.map((tr) => (
                 <tr key={tr.id} style={{ borderBottom: '1px solid #E2E8F0', color: '#000000', fontSize: '0.9rem', background: '#FFFFFF' }}>
                   <td style={{ padding: '0.85rem 1rem', fontFamily: 'monospace', fontWeight: 700, color: '#0284C7' }}>
                     {tr.transferNumber || (tr.id.length > 12 ? `${tr.id.slice(0, 8)}...` : tr.id)}
@@ -440,6 +593,76 @@ export function InterBranchTransferView({
           </tbody>
         </table>
       </div>
+
+      {/* PAGINATION BAR */}
+      {totalItems > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '0.75rem',
+            marginTop: '1rem',
+            padding: '0.75rem 1rem',
+            background: '#FFFFFF',
+            border: '1px solid #E2E8F0',
+            borderRadius: '8px',
+            fontSize: '0.85rem',
+            color: '#334155',
+          }}
+        >
+          <div>
+            Showing <strong>{(safePage - 1) * pageSize + 1}</strong>–
+            <strong>{Math.min(safePage * pageSize, totalItems)}</strong> of <strong>{totalItems}</strong> transfers
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage(1)}
+              style={{ padding: '0.35rem 0.55rem', display: 'inline-flex', alignItems: 'center' }}
+              title="First Page"
+            >
+              <ChevronsLeft size={15} />
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              style={{ padding: '0.35rem 0.65rem', display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}
+              title="Previous Page"
+            >
+              <ChevronLeft size={15} /> Prev
+            </button>
+            <span style={{ padding: '0 0.5rem', fontWeight: 600, color: '#0F172A' }}>
+              Page {safePage} of {totalPages}
+            </span>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={safePage >= totalPages}
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              style={{ padding: '0.35rem 0.65rem', display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}
+              title="Next Page"
+            >
+              Next <ChevronRight size={15} />
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={safePage >= totalPages}
+              onClick={() => setCurrentPage(totalPages)}
+              style={{ padding: '0.35rem 0.55rem', display: 'inline-flex', alignItems: 'center' }}
+              title="Last Page"
+            >
+              <ChevronsRight size={15} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* MODERNIZED TRANSFER REQUEST MODAL */}
       {isModalOpen && (
@@ -530,33 +753,145 @@ export function InterBranchTransferView({
                   </div>
                 </div>
 
-                <div style={{ marginBottom: '0.75rem' }}>
+                <div style={{ marginBottom: '0.75rem', position: 'relative' }} ref={productDropdownRef}>
                   <label style={{ color: '#000000', fontSize: '0.75rem', display: 'block', marginBottom: '0.25rem' }}>
                     Select Product from {branchLabelFor(sourceBranch)} Inventory <span style={{ color: '#DC2626' }}>*</span>
                   </label>
-                  <select
-                    value={selectedProductId}
-                    onChange={(e) => {
-                      setSelectedProductId(e.target.value);
-                      const sel = products.find((p) => p.id === e.target.value);
-                      const avail = Number(sel?.stockQuantity ?? sel?.currentStock ?? 1);
-                      setTransferWeight(String(Math.min(5, Math.max(1, avail))));
-                    }}
-                    style={{ width: '100%', background: '#FFFFFF', border: '1px solid #CBD5E1', color: '#000000', padding: '0.55rem', borderRadius: '6px', fontSize: '0.85rem' }}
-                  >
-                    {products.length === 0 ? (
-                      <option value="">No products available at {branchLabelFor(sourceBranch)}</option>
-                    ) : (
-                      products.map((p) => {
-                        const stockCount = Number(p.stockQuantity ?? p.currentStock ?? 0);
-                        return (
-                          <option key={p.id} value={p.id}>
-                            {p.productName || p.sku || 'N/A'} — {p.grade?.replace(/_/g, ' ')} ({stockCount} units available at {branchLabelFor(sourceBranch)})
-                          </option>
-                        );
-                      })
-                    )}
-                  </select>
+                  {loadingProducts ? (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '0.5rem',
+                        padding: '0.55rem 0.75rem',
+                        background: '#FFFFFF',
+                        border: '1px solid #CBD5E1',
+                        borderRadius: '6px',
+                        fontSize: '0.85rem',
+                        color: '#475569',
+                      }}
+                    >
+                      <Loader2 size={15} className="animate-spin" /> Loading products at {branchLabelFor(sourceBranch)}...
+                    </div>
+                  ) : (
+                    <>
+                      <div style={{ position: 'relative' }}>
+                        <input
+                          type="text"
+                          placeholder={
+                            products.length === 0
+                              ? `No products available at ${branchLabelFor(sourceBranch)}`
+                              : 'Search or select product by name, SKU, or grade...'
+                          }
+                          disabled={products.length === 0}
+                          value={
+                            isProductDropdownOpen
+                              ? productSearchQuery
+                              : activeProduct
+                                ? `${activeProduct.productName || activeProduct.sku || 'N/A'} — ${activeProduct.grade?.replace(/_/g, ' ')} (${Number(activeProduct.stockQuantity ?? activeProduct.currentStock ?? 0)} units)`
+                                : ''
+                          }
+                          onFocus={() => {
+                            setProductSearchQuery('');
+                            setIsProductDropdownOpen(true);
+                          }}
+                          onChange={(e) => {
+                            setProductSearchQuery(e.target.value);
+                            if (!isProductDropdownOpen) setIsProductDropdownOpen(true);
+                          }}
+                          style={{
+                            width: '100%',
+                            background: '#FFFFFF',
+                            border: '1px solid #CBD5E1',
+                            color: '#000000',
+                            padding: '0.55rem 2rem 0.55rem 0.65rem',
+                            borderRadius: '6px',
+                            fontSize: '0.85rem',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={products.length === 0}
+                          onClick={() => {
+                            if (!isProductDropdownOpen) setProductSearchQuery('');
+                            setIsProductDropdownOpen((prev) => !prev);
+                          }}
+                          aria-label="Toggle product dropdown"
+                          style={{
+                            position: 'absolute',
+                            right: '0.45rem',
+                            top: '50%',
+                            transform: 'translateY(-50%)',
+                            background: 'none',
+                            border: 'none',
+                            color: '#64748B',
+                            cursor: 'pointer',
+                            padding: '0.15rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                          }}
+                        >
+                          <ChevronDown size={16} />
+                        </button>
+                      </div>
+
+                      {isProductDropdownOpen && (
+                        <div
+                          style={{
+                            position: 'absolute',
+                            left: 0,
+                            right: 0,
+                            top: '100%',
+                            marginTop: '0.25rem',
+                            background: '#FFFFFF',
+                            border: '1px solid #CBD5E1',
+                            borderRadius: '8px',
+                            boxShadow: '0 10px 25px rgba(15, 23, 42, 0.15)',
+                            maxHeight: '220px',
+                            overflowY: 'auto',
+                            zIndex: 60,
+                          }}
+                        >
+                          {filteredModalProducts.length === 0 ? (
+                            <div style={{ padding: '0.65rem 0.75rem', fontSize: '0.82rem', color: '#64748B' }}>
+                              No matching products found.
+                            </div>
+                          ) : (
+                            filteredModalProducts.map((p) => {
+                              const stockCount = Number(p.stockQuantity ?? p.currentStock ?? 0);
+                              return (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedProductId(p.id);
+                                    const avail = Number(p.stockQuantity ?? p.currentStock ?? 1);
+                                    setTransferWeight(String(Math.min(5, Math.max(1, avail))));
+                                    setProductSearchQuery('');
+                                    setIsProductDropdownOpen(false);
+                                  }}
+                                  style={{
+                                    width: '100%',
+                                    textAlign: 'left',
+                                    padding: '0.55rem 0.75rem',
+                                    border: 'none',
+                                    borderBottom: '1px solid #F1F5F9',
+                                    background: selectedProductId === p.id ? '#E0F2FE' : '#FFFFFF',
+                                    color: '#0F172A',
+                                    fontSize: '0.83rem',
+                                    fontWeight: selectedProductId === p.id ? 700 : 500,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {p.productName || p.sku || 'N/A'} — {p.grade?.replace(/_/g, ' ')} ({stockCount} units available)
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
 
                 {activeProduct && (

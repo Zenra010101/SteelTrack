@@ -926,9 +926,11 @@ export async function processPosSale(
     totalAmount: dto.totalAmountPHP,
     amountPaid: isSplit
       ? (dto.amountTenderedPHP ?? dto.totalAmountPHP)
-      : dto.paymentMethod === 'Cash'
-        ? (dto.amountTenderedPHP ?? dto.totalAmountPHP)
-        : dto.totalAmountPHP,
+      : dto.paymentMethod === 'Cheque'
+        ? 0
+        : dto.paymentMethod === 'Cash'
+          ? (dto.amountTenderedPHP ?? dto.totalAmountPHP)
+          : dto.totalAmountPHP,
     changeAmount: dto.changeDuePHP ?? 0,
     paymentMethod: isSplit ? 5 : paymentMethodInt,
     notes: dto.referenceNumber ? `Ref: ${dto.referenceNumber}` : undefined,
@@ -954,13 +956,17 @@ export async function processPosSale(
         datePaid: new Date().toISOString(),
       };
     } else if (dto.paymentMethod === 'Cheque') {
+      const chequeInfo = (dto as any).chequeDetails;
       salePayload.cheque = {
-        bankName: 'Commercial Bank',
+        bankName: chequeInfo?.bankName || 'Commercial Bank',
         branch: dto.branch || 'Main',
-        chequeNumber: dto.referenceNumber || 'CHQ-001',
-        accountName: dto.customerName || 'Customer',
-        type: 0,
-        maturityDate: new Date().toISOString(),
+        chequeNumber: chequeInfo?.chequeNumber || dto.referenceNumber || 'CHQ-001',
+        accountName: chequeInfo?.accountName || dto.customerName || 'Customer',
+        type: chequeInfo?.type ?? 1, // Default to PostDated (PDC) or Current
+        maturityDate: chequeInfo?.maturityDate
+          ? new Date(chequeInfo.maturityDate).toISOString()
+          : new Date().toISOString(),
+        notes: dto.referenceNumber ? `Cheque Ref: ${dto.referenceNumber}` : undefined,
       };
     } else if (dto.paymentMethod === 'Corporate Credit Line') {
       salePayload.dueDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
@@ -2752,9 +2758,7 @@ export async function fetchStaffUsers(search?: string, branchId?: string): Promi
           isActive: Boolean(u.isActive),
 
           roleId: u.roleId,
-
-          roleName: u.roleName || (u.role && u.role.name) || 'User',
-
+          roleName: u.roleName || (typeof u.role === 'string' ? u.role : u.role?.name) || 'User',
           branchId: u.branchId,
 
           branchName: u.branchName || (u.role && u.role.branch && u.role.branch.name),
@@ -2802,17 +2806,12 @@ export async function createStaffUser(dto: CreateStaffUserDto): Promise<StaffUse
 
 
   if (!res.ok) {
-
     const errorText = await res.text();
-
     throw new Error(`Failed to create user in database: ${errorText || res.statusText}`);
-
   }
 
-
-
-  return await res.json();
-
+  const raw = await res.json();
+  return raw?.data ?? raw;
 }
 
 
@@ -2845,164 +2844,197 @@ export async function toggleStaffUserStatus(id: string): Promise<boolean> {
 
 
 
-export async function fetchCustomers(branch?: BranchLocation | 'All' | string): Promise<CustomerMaster[]> {
-
-  try {
-
-    const res = await fetch('/api/customers?includeInactive=true', { headers: getAuthHeaders() });
-
-    if (res.ok) {
-
-      const raw = await res.json();
-
-      const data = extractItems(raw);
-
-      if (Array.isArray(data)) {
-
-        const mapped: CustomerMaster[] = data.map((c: any) => ({
-
-          id: c.id,
-
-          customerCode: c.customerCode || `CUST-${c.id.slice(0, 4).toUpperCase()}`,
-
-          customerName: c.name,
-
-          companyName: c.name,
-
-          tin: c.notes?.match(/TIN:\s*([^\s|]+)/)?.[1] || '000-000-000-000',
-
-          address: c.address || 'Commercial Address',
-
-          contactPerson: c.contactPerson || c.name,
-
-          contactPhone: c.phone || '-',
-
-          contactEmail: c.email || '-',
-
-          creditLimitPHP: Number(c.creditLimit || 0),
-
-          termsDays: Number(c.paymentTerms || 30),
-
-          status: c.isBlocked ? 'Blocked' : c.isActive ? 'Active' : 'On Hold',
-
-          assignedBranch: (c.branch as BranchLocation) || BranchLocation.Davao,
-
-          createdAt: c.createdAt ? c.createdAt.split('T')[0] : new Date().toISOString().split('T')[0],
-
-        }));
-
-
-
-        if (branch && branch !== 'All') {
-
-          return mapped.filter((c) => c.assignedBranch === branch);
-
-        }
-
-        return mapped;
-
-      }
-
-    }
-
-  } catch (err) {
-
-    console.error('Error fetching customers from database:', err);
-
-  }
-
-
-
-  return [];
-
+export interface PaymentTermOption {
+  value: number;
+  code: string;
+  label: string;
+  defaultDueDays: number;
 }
 
+export async function fetchCustomerPaymentTerms(): Promise<PaymentTermOption[]> {
+  try {
+    const res = await fetch('/api/customers/payment-terms', { headers: getAuthHeaders() });
+    if (res.ok) {
+      const raw = await res.json();
+      const items = extractItems<PaymentTermOption>(raw);
+      if (Array.isArray(items) && items.length > 0) return items;
+    }
+  } catch (err) {
+    console.error('Failed to fetch payment terms:', err);
+  }
+  return [
+    { value: 0, code: 'Cod', label: 'Cash on Delivery (COD)', defaultDueDays: 0 },
+    { value: 6, code: 'Net7', label: 'Net 7 Days', defaultDueDays: 7 },
+    { value: 1, code: 'Net15', label: 'Net 15 Days', defaultDueDays: 15 },
+    { value: 2, code: 'Net30', label: 'Net 30 Days', defaultDueDays: 30 },
+    { value: 3, code: 'Net60', label: 'Net 60 Days', defaultDueDays: 60 },
+    { value: 4, code: 'ChequeBasis', label: 'Cheque Basis / PDC', defaultDueDays: 30 },
+    { value: 5, code: 'Custom', label: 'Custom Terms', defaultDueDays: 30 },
+  ];
+}
 
+export async function fetchCustomers(branch?: BranchLocation | 'All' | string): Promise<CustomerMaster[]> {
+  try {
+    const branchParam = branch && branch !== 'All' ? `&branch=${encodeURIComponent(branch)}` : '';
+    const res = await fetch(`/api/customers?includeInactive=true${branchParam}`, { headers: getAuthHeaders() });
+    if (res.ok) {
+      const raw = await res.json();
+      const data = extractItems(raw);
+      if (Array.isArray(data)) {
+        const mapped: CustomerMaster[] = data.map((c: any) => {
+          const isBlocked = Boolean(c.isBlocked || c.status === 2 || c.status === 'Blocked');
+          const isBlacklisted = Boolean(c.isBlacklisted || c.status === 3 || c.status === 'Blacklisted');
+          const isActive = c.isActive !== false && !isBlocked && !isBlacklisted;
+          return {
+            id: c.id,
+            customerCode: c.customerCode || `CUST-${c.id.slice(0, 4).toUpperCase()}`,
+            customerName: c.name,
+            companyName: c.name,
+            tin: c.notes?.match(/TIN:\s*([^\s|]+)/)?.[1] || '000-000-000-000',
+            address: c.address || 'Commercial Address',
+            contactPerson: c.contactPerson || c.name,
+            contactPhone: c.phone || '-',
+            contactEmail: c.email || '-',
+            creditLimitPHP: Number(c.creditLimit || 0),
+            enableCredit: Boolean(c.enableCredit),
+            customerType: typeof c.customerType === 'number' ? c.customerType : (c.customerType === 'CreditAccount' ? 1 : 0),
+            paymentTerms: typeof c.paymentTerms === 'number' ? c.paymentTerms : 2,
+            paymentTermsLabel: c.paymentTermsLabel || 'Net 30',
+            dueDays: Number(c.dueDays ?? 30),
+            customPaymentTerms: c.customPaymentTerms || '',
+            allowCheque: Boolean(c.allowCheque),
+            isActive,
+            isBlocked,
+            isBlacklisted,
+            notes: c.notes || '',
+            outstandingBalance: Number(c.outstandingBalance || 0),
+            termsDays: Number(c.dueDays || (typeof c.paymentTerms === 'number' ? c.paymentTerms : 30)),
+            status: isBlocked || isBlacklisted ? 'Blocked' : isActive ? 'Active' : 'On Hold',
+            assignedBranch: (c.branch as BranchLocation) || ('' as BranchLocation),
+            createdAt: c.createdAt ? c.createdAt.split('T')[0] : new Date().toISOString().split('T')[0],
+          };
+        });
 
-export async function createCustomer(dto: Partial<CustomerMaster>): Promise<CustomerMaster> {
-
-  const res = await fetch('/api/customers', {
-
-    method: 'POST',
-
-    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-
-    body: JSON.stringify({
-
-      id: dto.id || crypto.randomUUID(),
-
-      name: dto.customerName || dto.companyName || 'New Customer',
-
-      customerCode: dto.customerCode || `CUST-DAV-${Math.floor(100 + Math.random() * 900)}`,
-
-      phone: dto.contactPhone,
-
-      email: dto.contactEmail,
-
-      address: dto.address,
-
-      creditLimit: dto.creditLimitPHP || 1000000,
-
-      enableCredit: true,
-
-      paymentTerms: dto.termsDays || 30,
-
-      dueDays: dto.termsDays || 30,
-
-      isActive: dto.status !== 'Blocked' && dto.status !== 'On Hold',
-
-      isBlocked: dto.status === 'Blocked',
-
-    }),
-
-  });
-
-
-
-  if (!res.ok) {
-
-    const errorText = await res.text();
-
-    throw new Error(`Failed to create customer in database: ${errorText || res.statusText}`);
-
+        return mapped;
+      }
+    }
+  } catch (err) {
+    console.error('Error fetching customers from database:', err);
   }
 
+  return [];
+}
 
+export async function createCustomer(dto: Partial<CustomerMaster>): Promise<CustomerMaster> {
+  const enableCredit = dto.enableCredit !== undefined ? dto.enableCredit : true;
+  const tinNote = dto.tin && dto.tin !== '000-000-000-000' ? `TIN: ${dto.tin}` : undefined;
+  const combinedNotes = [tinNote, dto.notes].filter(Boolean).join(' | ') || undefined;
 
-  const created = await res.json();
+  const res = await fetch('/api/customers', {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      name: dto.customerName || dto.companyName || 'New Customer',
+      customerCode: dto.customerCode || `CUST-DAV-${Math.floor(100 + Math.random() * 900)}`,
+      phone: dto.contactPhone,
+      email: dto.contactEmail,
+      address: dto.address,
+      notes: combinedNotes,
+      customerType: enableCredit ? 1 : 0,
+      creditLimit: enableCredit ? (dto.creditLimitPHP || 0) : 0,
+      enableCredit,
+      paymentTerms: 2, // Net30
+      dueDays: dto.termsDays || 30,
+      allowCheque: dto.allowCheque ?? true,
+      branch: dto.assignedBranch,
+      isActive: dto.status !== 'Blocked' && dto.status !== 'On Hold',
+      isBlocked: dto.status === 'Blocked',
+    }),
+  });
 
+  if (!res.ok) {
+    const errorText = await res.text();
+    throw new Error(`Failed to create customer in database: ${errorText || res.statusText}`);
+  }
+
+  const raw = await res.json();
+  const created = raw?.data ?? raw;
   return {
-
     id: created.id,
-
     customerCode: created.customerCode || dto.customerCode || 'CUST-NEW',
-
     customerName: created.name,
-
     companyName: created.name,
-
     tin: dto.tin || '000-000-000-000',
-
     address: created.address || 'Commercial Address',
-
     contactPerson: dto.contactPerson || created.name,
-
     contactPhone: created.phone || '-',
-
     contactEmail: created.email || '-',
-
     creditLimitPHP: Number(created.creditLimit || 0),
-
-    termsDays: Number(created.paymentTerms || 30),
-
+    enableCredit: Boolean(created.enableCredit),
+    termsDays: Number(created.dueDays || 30),
     status: created.isBlocked ? 'Blocked' : created.isActive ? 'Active' : 'On Hold',
-
     assignedBranch: dto.assignedBranch || BranchLocation.Davao,
-
     createdAt: created.createdAt ? created.createdAt.split('T')[0] : new Date().toISOString().split('T')[0],
-
   };
+}
 
+export interface UpdateCustomerPayload {
+  name: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  notes?: string;
+  customerType: number;
+  enableCredit: boolean;
+  creditLimit: number;
+  paymentTerms: number;
+  dueDays: number;
+  customPaymentTerms?: string;
+  allowCheque: boolean;
+  isActive: boolean;
+  isBlocked: boolean;
+  isBlacklisted: boolean;
+}
+
+export async function updateCustomer(id: string, payload: UpdateCustomerPayload): Promise<CustomerMaster> {
+  const res = await fetch(`/api/customers/${id}`, {
+    method: 'PUT',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+
+  if (!res.ok) {
+    const errorText = await res.text();
+    throw new Error(`Failed to update customer: ${errorText || res.statusText}`);
+  }
+
+  const raw = await res.json();
+  const updated = raw?.data ?? raw;
+  return {
+    id: updated.id,
+    customerCode: updated.customerCode || '',
+    customerName: updated.name,
+    companyName: updated.name,
+    tin: updated.notes?.match(/TIN:\s*([^\s|]+)/)?.[1] || '000-000-000-000',
+    address: updated.address || 'Commercial Address',
+    contactPerson: updated.name,
+    contactPhone: updated.phone || '-',
+    contactEmail: updated.email || '-',
+    creditLimitPHP: Number(updated.creditLimit || 0),
+    enableCredit: Boolean(updated.enableCredit),
+    customerType: typeof updated.customerType === 'number' ? updated.customerType : 0,
+    dueDays: Number(updated.dueDays ?? 30),
+    customPaymentTerms: updated.customPaymentTerms || '',
+    allowCheque: Boolean(updated.allowCheque),
+    isActive: Boolean(updated.isActive),
+    isBlocked: Boolean(updated.isBlocked),
+    isBlacklisted: Boolean(updated.isBlacklisted),
+    notes: updated.notes || '',
+    termsDays: Number(updated.dueDays || 30),
+    status: updated.isBlocked || updated.isBlacklisted ? 'Blocked' : updated.isActive ? 'Active' : 'On Hold',
+    assignedBranch: BranchLocation.Davao,
+    createdAt: updated.createdAt ? updated.createdAt.split('T')[0] : new Date().toISOString().split('T')[0],
+  };
 }
 
 

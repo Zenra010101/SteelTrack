@@ -598,6 +598,7 @@ export function App() {
             <InterBranchTransferView
               currentBranch={userSession.branch}
               currentUserName={userSession.name}
+              userRole={userSession.role}
             />
           )}
 

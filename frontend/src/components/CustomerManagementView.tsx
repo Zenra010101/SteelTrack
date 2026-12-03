@@ -12,20 +12,23 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Loader2,
 } from 'lucide-react';
 import { BranchLocation } from '../types/auth';
 import type { CustomerMaster } from '../types/suppliers';
 import {
   fetchCustomers,
+  fetchCustomerPaymentTerms,
   createCustomer,
-  updateCustomerCreditLimit,
-  updateCustomerStatus,
+  updateCustomer,
+  type PaymentTermOption,
 } from '../services/api';
 import { TableExportButtons } from './TableExportButtons';
 import { formatPHP } from '../utils/currency';
 
 export function CustomerManagementView() {
   const [customers, setCustomers] = useState<CustomerMaster[]>([]);
+  const [paymentTermsOptions, setPaymentTermsOptions] = useState<PaymentTermOption[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [search, setSearch] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('All');
@@ -42,16 +45,33 @@ export function CustomerManagementView() {
   const [creditLimit, setCreditLimit] = useState<string>('3000000');
   const [branch, setBranch] = useState<BranchLocation>(BranchLocation.Davao);
 
-  // Edit Credit Limit Modal State (Owner Feature)
+  // Edit Customer & Credit Limit Modal State (Owner Feature)
   const [editingCreditCustomer, setEditingCreditCustomer] = useState<CustomerMaster | null>(null);
+  const [editName, setEditName] = useState<string>('');
+  const [editPhone, setEditPhone] = useState<string>('');
+  const [editEmail, setEditEmail] = useState<string>('');
+  const [editAddress, setEditAddress] = useState<string>('');
+  const [editNotes, setEditNotes] = useState<string>('');
+  const [editEnableCredit, setEditEnableCredit] = useState<boolean>(true);
   const [newCreditLimitPHP, setNewCreditLimitPHP] = useState<string>('');
-  const [creditJustification, setCreditJustification] = useState<string>('Periodic credit review / account expansion');
+  const [editPaymentTerms, setEditPaymentTerms] = useState<number>(2);
+  const [editCustomPaymentTerms, setEditCustomPaymentTerms] = useState<string>('');
+  const [editDueDays, setEditDueDays] = useState<string>('30');
+  const [editAllowCheque, setEditAllowCheque] = useState<boolean>(true);
+  const [editIsBlocked, setEditIsBlocked] = useState<boolean>(false);
+  const [editIsBlacklisted, setEditIsBlacklisted] = useState<boolean>(false);
+  const [editIsSaving, setEditIsSaving] = useState<boolean>(false);
+  const [editErrorMsg, setEditErrorMsg] = useState<string>('');
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const list = await fetchCustomers();
+      const [list, terms] = await Promise.all([
+        fetchCustomers(),
+        fetchCustomerPaymentTerms(),
+      ]);
       setCustomers(list);
+      setPaymentTermsOptions(terms);
     } catch (err) {
       console.error('Failed to load customers:', err);
     } finally {
@@ -93,42 +113,76 @@ export function CustomerManagementView() {
 
   const handleOpenEditCredit = (c: CustomerMaster) => {
     setEditingCreditCustomer(c);
-    setNewCreditLimitPHP(c.creditLimitPHP.toString());
-    setCreditJustification('Periodic credit evaluation / satisfactory payment record');
+    setEditName(c.customerName || '');
+    setEditPhone(c.contactPhone === '-' ? '' : c.contactPhone || '');
+    setEditEmail(c.contactEmail === '-' ? '' : c.contactEmail || '');
+    setEditAddress(c.address || '');
+    setEditNotes(c.notes || '');
+    setEditEnableCredit(Boolean(c.enableCredit));
+    setNewCreditLimitPHP(String(c.creditLimitPHP ?? 0));
+    setEditPaymentTerms(c.paymentTerms ?? 2);
+    setEditCustomPaymentTerms(c.customPaymentTerms || '');
+    setEditDueDays(String(c.dueDays ?? c.termsDays ?? 30));
+    setEditAllowCheque(Boolean(c.allowCheque ?? true));
+    setEditIsBlocked(Boolean(c.isBlocked));
+    setEditIsBlacklisted(Boolean(c.isBlacklisted));
+    setEditErrorMsg('');
   };
 
   const handleSaveCreditLimit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingCreditCustomer) return;
+    if (!editingCreditCustomer || editIsSaving) return;
 
-    const limitNum = parseFloat(newCreditLimitPHP);
-    if (isNaN(limitNum) || limitNum < 0) return;
+    const limitNum = editEnableCredit ? parseFloat(newCreditLimitPHP) : 0;
+    if (editEnableCredit && (isNaN(limitNum) || limitNum < 0)) {
+      setEditErrorMsg('Please enter a valid non-negative credit limit.');
+      return;
+    }
 
-    await updateCustomerCreditLimit(editingCreditCustomer.id, limitNum, creditJustification);
-    setEditingCreditCustomer(null);
-    await loadData();
+    setEditIsSaving(true);
+    setEditErrorMsg('');
+    try {
+      await updateCustomer(editingCreditCustomer.id, {
+        name: editName.trim() || editingCreditCustomer.customerName,
+        phone: editPhone.trim() || undefined,
+        email: editEmail.trim() || undefined,
+        address: editAddress.trim() || undefined,
+        notes: editNotes.trim() || undefined,
+        customerType: editEnableCredit ? 1 : 0,
+        enableCredit: editEnableCredit,
+        creditLimit: editEnableCredit ? limitNum : 0,
+        paymentTerms: editPaymentTerms,
+        dueDays: Math.max(0, parseInt(editDueDays, 10) || 0),
+        customPaymentTerms: editPaymentTerms === 5 ? (editCustomPaymentTerms.trim() || undefined) : undefined,
+        allowCheque: editAllowCheque,
+        isActive: !editIsBlocked && !editIsBlacklisted && (editingCreditCustomer.isActive ?? true),
+        isBlocked: editIsBlocked,
+        isBlacklisted: editIsBlacklisted,
+      });
+      setEditingCreditCustomer(null);
+      await loadData();
+    } catch (err: any) {
+      setEditErrorMsg(err?.message || 'Failed to update customer credit limit.');
+    } finally {
+      setEditIsSaving(false);
+    }
   };
 
-  const handleStatusChange = async (c: CustomerMaster, newStatus: 'Active' | 'On Hold' | 'Blocked') => {
-    // Optimistic UI update
-    setCustomers((prev) =>
-      prev.map((item) => (item.id === c.id ? { ...item, status: newStatus } : item))
-    );
-    await updateCustomerStatus(c.id, newStatus);
-  };
+  const filteredCustomers = useMemo(() => {
+    const q = search.toLowerCase();
+    return customers.filter((c) => {
+      const matchesSearch =
+        c.customerName.toLowerCase().includes(q) ||
+        c.companyName.toLowerCase().includes(q) ||
+        c.tin.includes(search) ||
+        c.customerCode.toLowerCase().includes(q) ||
+        c.contactPerson.toLowerCase().includes(q);
 
-  const filteredCustomers = customers.filter((c) => {
-    const matchesSearch =
-      c.customerName.toLowerCase().includes(search.toLowerCase()) ||
-      c.companyName.toLowerCase().includes(search.toLowerCase()) ||
-      c.tin.includes(search) ||
-      c.customerCode.toLowerCase().includes(search.toLowerCase()) ||
-      c.contactPerson.toLowerCase().includes(search.toLowerCase());
-
-    if (!matchesSearch) return false;
-    if (statusFilter !== 'All' && c.status !== statusFilter) return false;
-    return true;
-  });
+      if (!matchesSearch) return false;
+      if (statusFilter !== 'All' && c.status !== statusFilter) return false;
+      return true;
+    });
+  }, [customers, search, statusFilter]);
 
   // Pagination state
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -221,16 +275,18 @@ export function CustomerManagementView() {
               <th style={{ padding: '0.75rem 1rem', color: '#000000' }}>Customer Code & Name</th>
               <th style={{ padding: '0.75rem 1rem', color: '#000000' }}>Primary Contact & TIN</th>
               <th style={{ padding: '0.75rem 1rem', color: '#000000' }}>Assigned Branch</th>
-              <th style={{ padding: '0.75rem 1rem', color: '#000000' }}>Authorized Credit Limit</th>
-              <th style={{ padding: '0.75rem 1rem', color: '#000000' }}>Account Status</th>
+              <th style={{ padding: '0.75rem 1rem', color: '#000000' }}>Credit Limit</th>
+              <th style={{ padding: '0.75rem 1rem', color: '#000000' }}>Credit Status</th>
               <th style={{ padding: '0.75rem 1rem', textAlign: 'right', color: '#000000' }}>Actions</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={6} style={{ padding: '2rem', textAlign: 'center', color: '#000000' }}>
-                  Loading Customer Directory...
+                <td colSpan={6} style={{ padding: '2.5rem', textAlign: 'center', color: '#000000' }}>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <Loader2 size={18} className="spin" style={{ color: '#0284C7' }} /> Loading Customer Directory...
+                  </div>
                 </td>
               </tr>
             ) : pagedCustomers.length === 0 ? (
@@ -271,42 +327,42 @@ export function CustomerManagementView() {
                     </div>
                   </td>
 
-                  {/* ACTIVE / DISABLED / BLOCKED STATUS CONTROL */}
+                  {/* CREDIT STATUS (BOUND DIRECTLY TO EnableCredit & BLACKLIST) */}
                   <td style={{ padding: '0.85rem 1rem' }}>
-                    <select
-                      value={c.status}
-                      onChange={(e) => handleStatusChange(c, e.target.value as 'Active' | 'On Hold' | 'Blocked')}
-                      style={{
-                        padding: '0.3rem 0.5rem',
-                        borderRadius: '6px',
-                        fontSize: '0.78rem',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        border: '1px solid transparent',
-                        background:
-                          c.status === 'Active'
-                            ? '#ECFDF5'
-                            : c.status === 'Blocked'
-                              ? '#FEF2F2'
-                              : '#FFFBEB',
-                        color:
-                          c.status === 'Active'
-                            ? '#047857'
-                            : c.status === 'Blocked'
-                              ? '#DC2626'
-                              : '#D97706',
-                        borderColor:
-                          c.status === 'Active'
-                            ? '#A7F3D0'
-                            : c.status === 'Blocked'
-                              ? '#FECACA'
-                              : '#FDE68A',
-                      }}
-                    >
-                      <option value="Active">● Active Account</option>
-                      <option value="On Hold">⏸ On Hold / Disabled</option>
-                      <option value="Blocked">⛔ Credit Blocked</option>
-                    </select>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          padding: '0.28rem 0.65rem',
+                          borderRadius: '999px',
+                          fontSize: '0.78rem',
+                          fontWeight: 700,
+                          background: c.enableCredit && !c.isBlacklisted ? '#ECFDF5' : '#F1F5F9',
+                          color: c.enableCredit && !c.isBlacklisted ? '#047857' : '#475569',
+                          border: `1px solid ${c.enableCredit && !c.isBlacklisted ? '#A7F3D0' : '#CBD5E1'}`,
+                        }}
+                      >
+                        {c.enableCredit && !c.isBlacklisted ? 'Enabled' : 'Disabled'}
+                      </span>
+                      {c.isBlacklisted && (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            padding: '0.22rem 0.55rem',
+                            borderRadius: '999px',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            background: '#FEF2F2',
+                            color: '#DC2626',
+                            border: '1px solid #FECACA',
+                          }}
+                        >
+                          Blacklisted
+                        </span>
+                      )}
+                    </div>
                   </td>
 
                   {/* ACTIONS: OWNER EDIT CREDIT LIMIT */}
@@ -415,17 +471,17 @@ export function CustomerManagementView() {
         </div>
       </div>
 
-      {/* OWNER EDIT CREDIT LIMIT MODAL */}
+      {/* OWNER EDIT CUSTOMER & CREDIT LIMIT MODAL */}
       {editingCreditCustomer && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem' }}>
-          <div style={{ background: '#FFFFFF', color: '#000000', borderRadius: '12px', border: '1px solid #CBD5E1', width: '90%', maxWidth: '480px', padding: '1.5rem', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)' }}>
+          <div style={{ background: '#FFFFFF', color: '#000000', borderRadius: '12px', border: '1px solid #CBD5E1', width: '92%', maxWidth: '580px', maxHeight: '90vh', overflowY: 'auto', padding: '1.5rem', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', borderBottom: '1px solid #E2E8F0', paddingBottom: '0.75rem' }}>
               <div>
-                <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.4rem', color: '#000000' }}>
-                  <CreditCard size={18} style={{ color: '#0284C7' }} /> Adjust Customer Credit Limit
+                <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.4rem', color: '#000000' }}>
+                  <CreditCard size={18} style={{ color: '#0284C7' }} /> Edit Customer & Credit Limit
                 </h3>
-                <p style={{ margin: '0.2rem 0 0 0', color: '#000000', fontSize: '0.8rem' }}>
-                  Owner authorization required for corporate credit facility modification.
+                <p style={{ margin: '0.2rem 0 0 0', color: '#475569', fontSize: '0.8rem' }}>
+                  Code: <strong>{editingCreditCustomer.customerCode}</strong> • Branch: {editingCreditCustomer.assignedBranch}
                 </p>
               </div>
               <button onClick={() => setEditingCreditCustomer(null)} style={{ background: 'none', border: 'none', color: '#000000', cursor: 'pointer', padding: '0.25rem' }}>
@@ -433,48 +489,209 @@ export function CustomerManagementView() {
               </button>
             </div>
 
-            <div style={{ background: '#FFFFFF', padding: '0.85rem', borderRadius: '6px', border: '1px solid #CBD5E1', marginBottom: '1.25rem', fontSize: '0.85rem', color: '#000000', boxShadow: '0 1px 3px rgba(0,0,0,0.04)' }}>
-              <div style={{ color: '#000000', fontWeight: 600 }}>{editingCreditCustomer.customerName}</div>
-              <div style={{ color: '#000000', fontSize: '0.75rem', marginTop: '0.15rem' }}>Code: {editingCreditCustomer.customerCode} • Branch: {editingCreditCustomer.assignedBranch}</div>
-              <div style={{ marginTop: '0.35rem', color: '#000000' }}>
-                Current Limit: <strong style={{ color: '#059669' }}>{formatPHP(editingCreditCustomer.creditLimitPHP)}</strong>
+            {editIsBlacklisted && (
+              <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', color: '#DC2626', padding: '0.65rem 0.85rem', borderRadius: '6px', marginBottom: '1rem', fontSize: '0.82rem', fontWeight: 600 }}>
+                This customer is BLACKLISTED. All account and credit input fields are disabled until the blacklist status is removed.
               </div>
-            </div>
+            )}
+
+            {editErrorMsg && (
+              <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', color: '#DC2626', padding: '0.6rem 0.8rem', borderRadius: '6px', marginBottom: '1rem', fontSize: '0.82rem', fontWeight: 600 }}>
+                {editErrorMsg}
+              </div>
+            )}
 
             <form onSubmit={handleSaveCreditLimit}>
-              <div style={{ marginBottom: '1rem' }}>
-                <label style={{ display: 'block', color: '#000000', fontSize: '0.8rem', marginBottom: '0.25rem', fontWeight: 600 }}>
-                  New Approved Credit Limit (PHP) <span style={{ color: '#EF4444' }}>*</span>
-                </label>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.85rem' }}>
+                <div>
+                  <label style={{ display: 'block', color: '#000000', fontSize: '0.78rem', marginBottom: '0.25rem', fontWeight: 600 }}>
+                    Customer / Company Name <span style={{ color: '#EF4444' }}>*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    disabled={editIsBlacklisted}
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    style={{ width: '100%', background: editIsBlacklisted ? '#F1F5F9' : '#FFFFFF', border: '1px solid #CBD5E1', color: editIsBlacklisted ? '#64748B' : '#000000', padding: '0.5rem', borderRadius: '6px', fontSize: '0.85rem', cursor: editIsBlacklisted ? 'not-allowed' : 'text' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', color: '#000000', fontSize: '0.78rem', marginBottom: '0.25rem', fontWeight: 600 }}>
+                    Enable Credit Limit
+                  </label>
+                  <select
+                    disabled={editIsBlacklisted}
+                    value={editEnableCredit ? 'true' : 'false'}
+                    onChange={(e) => setEditEnableCredit(e.target.value === 'true')}
+                    style={{
+                      width: '100%',
+                      background: editIsBlacklisted ? '#F1F5F9' : editEnableCredit ? '#ECFDF5' : '#FEF2F2',
+                      border: `1px solid ${editIsBlacklisted ? '#CBD5E1' : editEnableCredit ? '#10B981' : '#EF4444'}`,
+                      color: editIsBlacklisted ? '#64748B' : editEnableCredit ? '#047857' : '#DC2626',
+                      padding: '0.5rem',
+                      borderRadius: '6px',
+                      fontSize: '0.85rem',
+                      fontWeight: 700,
+                      cursor: editIsBlacklisted ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    <option value="true">Enabled</option>
+                    <option value="false">Disable</option>
+                  </select>
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.85rem' }}>
+                <div>
+                  <label style={{ display: 'block', color: '#000000', fontSize: '0.78rem', marginBottom: '0.25rem', fontWeight: 600 }}>
+                    Approved Credit Limit (PHP) {editEnableCredit && !editIsBlacklisted && <span style={{ color: '#EF4444' }}>*</span>}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="1000"
+                    required={editEnableCredit && !editIsBlacklisted}
+                    disabled={editIsBlacklisted || !editEnableCredit}
+                    value={editEnableCredit && !editIsBlacklisted ? newCreditLimitPHP : '0'}
+                    onChange={(e) => setNewCreditLimitPHP(e.target.value)}
+                    style={{
+                      width: '100%',
+                      background: editEnableCredit && !editIsBlacklisted ? '#FFFFFF' : '#F1F5F9',
+                      border: `1px solid ${editEnableCredit && !editIsBlacklisted ? '#0284C7' : '#CBD5E1'}`,
+                      color: editEnableCredit && !editIsBlacklisted ? '#000000' : '#64748B',
+                      padding: '0.5rem',
+                      borderRadius: '6px',
+                      fontSize: '0.95rem',
+                      fontWeight: 700,
+                      fontFamily: 'monospace',
+                      cursor: editEnableCredit && !editIsBlacklisted ? 'text' : 'not-allowed',
+                    }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', color: '#000000', fontSize: '0.78rem', marginBottom: '0.25rem', fontWeight: 600 }}>
+                    Credit Terms (Payment Terms)
+                  </label>
+                  <select
+                    disabled={editIsBlacklisted}
+                    value={editPaymentTerms}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setEditPaymentTerms(val);
+                      const matched = paymentTermsOptions.find((t) => t.value === val);
+                      if (matched && val !== 5) {
+                        setEditDueDays(String(matched.defaultDueDays));
+                      }
+                    }}
+                    style={{ width: '100%', background: editIsBlacklisted ? '#F1F5F9' : '#FFFFFF', border: '1px solid #CBD5E1', color: editIsBlacklisted ? '#64748B' : '#000000', padding: '0.5rem', borderRadius: '6px', fontSize: '0.85rem', cursor: editIsBlacklisted ? 'not-allowed' : 'pointer' }}
+                  >
+                    {paymentTermsOptions.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: editPaymentTerms === 5 ? '1fr 1fr' : '1fr', gap: '0.75rem', marginBottom: '0.85rem' }}>
+                <div>
+                  <label style={{ display: 'block', color: '#000000', fontSize: '0.78rem', marginBottom: '0.25rem', fontWeight: 600 }}>
+                    Payment Due Days
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    disabled={editIsBlacklisted}
+                    value={editDueDays}
+                    onChange={(e) => setEditDueDays(e.target.value)}
+                    style={{ width: '100%', background: editIsBlacklisted ? '#F1F5F9' : '#FFFFFF', border: '1px solid #CBD5E1', color: editIsBlacklisted ? '#64748B' : '#000000', padding: '0.5rem', borderRadius: '6px', fontSize: '0.85rem', cursor: editIsBlacklisted ? 'not-allowed' : 'text' }}
+                  />
+                </div>
+                {editPaymentTerms === 5 && (
+                  <div>
+                    <label style={{ display: 'block', color: '#000000', fontSize: '0.78rem', marginBottom: '0.25rem', fontWeight: 600 }}>
+                      Custom Payment Terms
+                    </label>
+                    <input
+                      type="text"
+                      disabled={editIsBlacklisted}
+                      placeholder="e.g. 50% DP, 50% on delivery"
+                      value={editCustomPaymentTerms}
+                      onChange={(e) => setEditCustomPaymentTerms(e.target.value)}
+                      style={{ width: '100%', background: editIsBlacklisted ? '#F1F5F9' : '#FFFFFF', border: '1px solid #CBD5E1', color: editIsBlacklisted ? '#64748B' : '#000000', padding: '0.5rem', borderRadius: '6px', fontSize: '0.85rem', cursor: editIsBlacklisted ? 'not-allowed' : 'text' }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.85rem' }}>
+                <div>
+                  <label style={{ display: 'block', color: '#000000', fontSize: '0.78rem', marginBottom: '0.25rem', fontWeight: 600 }}>Phone</label>
+                  <input
+                    type="text"
+                    disabled={editIsBlacklisted}
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                    style={{ width: '100%', background: editIsBlacklisted ? '#F1F5F9' : '#FFFFFF', border: '1px solid #CBD5E1', color: editIsBlacklisted ? '#64748B' : '#000000', padding: '0.5rem', borderRadius: '6px', fontSize: '0.85rem', cursor: editIsBlacklisted ? 'not-allowed' : 'text' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', color: '#000000', fontSize: '0.78rem', marginBottom: '0.25rem', fontWeight: 600 }}>Email</label>
+                  <input
+                    type="email"
+                    disabled={editIsBlacklisted}
+                    value={editEmail}
+                    onChange={(e) => setEditEmail(e.target.value)}
+                    style={{ width: '100%', background: editIsBlacklisted ? '#F1F5F9' : '#FFFFFF', border: '1px solid #CBD5E1', color: editIsBlacklisted ? '#64748B' : '#000000', padding: '0.5rem', borderRadius: '6px', fontSize: '0.85rem', cursor: editIsBlacklisted ? 'not-allowed' : 'text' }}
+                  />
+                </div>
+              </div>
+
+              <div style={{ marginBottom: '0.85rem' }}>
+                <label style={{ display: 'block', color: '#000000', fontSize: '0.78rem', marginBottom: '0.25rem', fontWeight: 600 }}>Business Address</label>
                 <input
-                  type="number"
-                  step="10000"
-                  required
-                  value={newCreditLimitPHP}
-                  onChange={(e) => setNewCreditLimitPHP(e.target.value)}
-                  style={{ width: '100%', background: '#FFFFFF', border: '1px solid #0284C7', color: '#000000', padding: '0.6rem', borderRadius: '6px', fontSize: '1.05rem', fontWeight: 700, fontFamily: 'monospace' }}
+                  type="text"
+                  disabled={editIsBlacklisted}
+                  value={editAddress}
+                  onChange={(e) => setEditAddress(e.target.value)}
+                  style={{ width: '100%', background: editIsBlacklisted ? '#F1F5F9' : '#FFFFFF', border: '1px solid #CBD5E1', color: editIsBlacklisted ? '#64748B' : '#000000', padding: '0.5rem', borderRadius: '6px', fontSize: '0.85rem', cursor: editIsBlacklisted ? 'not-allowed' : 'text' }}
                 />
               </div>
 
-              <div style={{ marginBottom: '1.5rem' }}>
-                <label style={{ display: 'block', color: '#000000', fontSize: '0.8rem', marginBottom: '0.25rem', fontWeight: 600 }}>
-                  Executive Justification / Reason Note
-                </label>
+              <div style={{ marginBottom: '0.85rem' }}>
+                <label style={{ display: 'block', color: '#000000', fontSize: '0.78rem', marginBottom: '0.25rem', fontWeight: 600 }}>Notes / TIN</label>
                 <textarea
                   rows={2}
-                  value={creditJustification}
-                  onChange={(e) => setCreditJustification(e.target.value)}
-                  placeholder="e.g. Board resolution approval, audited financial statement verification..."
-                  style={{ width: '100%', background: '#FFFFFF', border: '1px solid #CBD5E1', color: '#000000', padding: '0.6rem', borderRadius: '6px', fontSize: '0.85rem' }}
+                  disabled={editIsBlacklisted}
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  style={{ width: '100%', background: editIsBlacklisted ? '#F1F5F9' : '#FFFFFF', border: '1px solid #CBD5E1', color: editIsBlacklisted ? '#64748B' : '#000000', padding: '0.5rem', borderRadius: '6px', fontSize: '0.85rem', cursor: editIsBlacklisted ? 'not-allowed' : 'text' }}
                 />
+              </div>
+
+              <div style={{ display: 'flex', gap: '1.25rem', flexWrap: 'wrap', marginBottom: '1.25rem', fontSize: '0.82rem' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', cursor: editIsBlacklisted ? 'not-allowed' : 'pointer', color: editIsBlacklisted ? '#64748B' : '#000000' }}>
+                  <input type="checkbox" disabled={editIsBlacklisted} checked={editAllowCheque} onChange={(e) => setEditAllowCheque(e.target.checked)} />
+                  Allow Cheque / PDC
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', cursor: editIsBlacklisted ? 'not-allowed' : 'pointer', color: editIsBlacklisted ? '#64748B' : '#000000' }}>
+                  <input type="checkbox" disabled={editIsBlacklisted} checked={editIsBlocked} onChange={(e) => setEditIsBlocked(e.target.checked)} />
+                  Credit Blocked
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer', fontWeight: editIsBlacklisted ? 700 : 400, color: editIsBlacklisted ? '#DC2626' : '#000000' }}>
+                  <input type="checkbox" checked={editIsBlacklisted} onChange={(e) => setEditIsBlacklisted(e.target.checked)} />
+                  Blacklisted
+                </label>
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', borderTop: '1px solid #E2E8F0', paddingTop: '1rem' }}>
                 <button type="button" className="btn-secondary" onClick={() => setEditingCreditCustomer(null)}>
                   Cancel
                 </button>
-                <button type="submit" className="btn-primary">
-                  Save New Credit Limit
+                <button type="submit" className="btn-primary" disabled={editIsSaving}>
+                  {editIsSaving ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </form>

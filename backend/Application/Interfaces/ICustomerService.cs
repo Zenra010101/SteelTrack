@@ -8,18 +8,30 @@ public interface ICustomerService
     Task<CustomersSummaryDto> GetSummaryAsync(
         string? search,
         bool includeInactive,
+        Guid? userId = null,
+        string? role = null,
+        string? branch = null,
         CancellationToken cancellationToken = default);
 
     Task<PagedResult<CustomerDto>> GetPagedAsync(
         CustomerListQuery query,
+        Guid? userId = null,
+        string? role = null,
         CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<CustomerDto>> GetAllAsync(
         string? search,
         bool includeInactive,
+        Guid? userId = null,
+        string? role = null,
+        string? branch = null,
         CancellationToken cancellationToken = default);
 
-    Task<CustomerDto> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<CustomerDto> GetByIdAsync(
+        Guid id,
+        Guid? userId = null,
+        string? role = null,
+        CancellationToken cancellationToken = default);
 
     Task<CustomerProfileDto> GetProfileAsync(
         Guid id,

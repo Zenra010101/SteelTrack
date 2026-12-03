@@ -25,6 +25,8 @@ public class CustomerDto
     public decimal OutstandingBalance { get; set; }
     public bool IsActive { get; set; }
     public bool IsBlacklisted { get; set; }
+    public Guid? BranchId { get; set; }
+    public string? Branch { get; set; }
     public CustomerAccountStatus Status { get; set; }
     public bool IsOverCreditLimit { get; set; }
     public DateTime? LastPurchaseDate { get; set; }
@@ -55,6 +57,8 @@ public class CreateCustomerRequest
     public bool IsActive { get; set; } = true;
     public bool IsBlocked { get; set; }
     public bool IsBlacklisted { get; set; }
+    public Guid? BranchId { get; set; }
+    public string? Branch { get; set; }
 }
 
 public class UpdateCustomerRequest
@@ -74,6 +78,8 @@ public class UpdateCustomerRequest
     public bool IsActive { get; set; } = true;
     public bool IsBlocked { get; set; }
     public bool IsBlacklisted { get; set; }
+    public Guid? BranchId { get; set; }
+    public string? Branch { get; set; }
 }
 
 public class NextCustomerCodeDto

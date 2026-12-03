@@ -16,6 +16,8 @@ public interface ICustomerRepository : IRepository<Customer>
 
         bool includeInactive,
 
+        Guid? branchId = null,
+
         CancellationToken cancellationToken = default);
 
 
@@ -29,6 +31,8 @@ public interface ICustomerRepository : IRepository<Customer>
         int page,
 
         int pageSize,
+
+        Guid? branchId = null,
 
         CancellationToken cancellationToken = default);
 

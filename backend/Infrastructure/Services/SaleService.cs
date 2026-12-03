@@ -456,13 +456,21 @@ public class SaleService : ISaleService
         {
             var customer = await _customerRepository.GetByIdAsync(request.CustomerId.Value, cancellationToken)
                 ?? throw new NotFoundException("Customer not found");
+            if (customer.IsBlacklisted)
+                throw new AppException($"Customer '{customer.Name}' is blacklisted and cannot be used for transactions.");
             return customer.Name;
         }
 
         if (string.IsNullOrWhiteSpace(request.CustomerName))
             throw new AppException("Customer name is required for charge sales");
 
-        return request.CustomerName.Trim();
+        var trimmedName = request.CustomerName.Trim();
+        var matchedCustomer = await _context.Customers.AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Name.ToLower() == trimmedName.ToLower(), cancellationToken);
+        if (matchedCustomer != null && matchedCustomer.IsBlacklisted)
+            throw new AppException($"Customer '{matchedCustomer.Name}' is blacklisted and cannot be used for transactions.");
+
+        return trimmedName;
     }
 
     public async Task<SaleDto> GetByIdAsync(Guid id, Guid userId, string role, CancellationToken cancellationToken = default)

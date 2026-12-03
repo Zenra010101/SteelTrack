@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   ShoppingCart,
   Printer,
@@ -18,6 +18,8 @@ import {
   Zap,
   Wifi,
   WifiOff,
+  Loader2,
+  ChevronDown,
 } from 'lucide-react';
 import { BranchLocation } from '../types/auth';
 import type { PosTransaction, PosCartItem, SteelCategory } from '../types/pos';
@@ -34,6 +36,11 @@ interface CashierPosViewProps {
   branch: BranchLocation;
   cashierName: string;
 }
+
+const formatPosUnit = (uom?: string) => {
+  if (!uom || /^pcs?$/i.test(uom.trim())) return 't';
+  return uom;
+};
 
 const POS_CATEGORIES: { key: SteelCategory; label: string }[] = [
   { key: 'All', label: 'All Stock' },
@@ -56,12 +63,45 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
   const [cart, setCart] = useState<PosCartItem[]>([]);
 
   // Customer & Payment State
-  const [customers, setCustomers] = useState<{ name: string; tin?: string }[]>([]);
+  const [customers, setCustomers] = useState<{
+    name: string;
+    tin?: string;
+    isBlacklisted?: boolean;
+    isBlocked?: boolean;
+    assignedBranch?: string;
+  }[]>([]);
   const [selectedCustomerName, setSelectedCustomerName] = useState<string>('Walk-in Client');
   const [customCustomerInput, setCustomCustomerInput] = useState<string>('');
+  const [customerSearchQuery, setCustomerSearchQuery] = useState<string>('');
+  const [isCustomerDropdownOpen, setIsCustomerDropdownOpen] = useState<boolean>(false);
+  const customerDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (customerDropdownRef.current && !customerDropdownRef.current.contains(event.target as Node)) {
+        setIsCustomerDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearchQuery.trim().toLowerCase();
+    if (!q) return customers;
+    return customers.filter((c) => c.name.toLowerCase().includes(q));
+  }, [customers, customerSearchQuery]);
   const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Card' | 'Bank Transfer' | 'Corporate Credit Line' | 'Cheque' | 'Split Payment'>('Cash');
   const [amountTendered, setAmountTendered] = useState<number>(0);
   const [referenceNumber, setReferenceNumber] = useState<string>('');
+  const [chequeBankName, setChequeBankName] = useState<string>('BDO Unibank');
+  const [chequeType, setChequeType] = useState<0 | 1>(1);
+  const [chequeMaturityDate, setChequeMaturityDate] = useState<string>(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 15);
+    return d.toISOString().split('T')[0];
+  });
+  const [catalogLimit, setCatalogLimit] = useState<number>(60);
   const [taxMode, setTaxMode] = useState<0 | 1 | 2 | 3>(1); // 0=None, 1=VAT 12%, 2=WHT 1%, 3=Manual
   const [manualTaxName, setManualTaxName] = useState<string>('Manual Tax');
   const [manualTaxIsPercent, setManualTaxIsPercent] = useState<boolean>(true);
@@ -112,9 +152,29 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
       setBatches(availableItems);
 
       if (custList && custList.length > 0) {
-        const mappedCust = custList.map((c) => ({ name: c.customerName, tin: c.tin }));
+        const branchScoped = custList.filter((c) => {
+          if (!branch) return true;
+          if (!c.assignedBranch) return false;
+          const cb = c.assignedBranch.toLowerCase().trim();
+          const tb = branch.toLowerCase().trim();
+          return cb === tb || cb.includes(tb) || tb.includes(cb);
+        });
+        const mappedCust = branchScoped.map((c) => ({
+          name: c.customerName,
+          tin: c.tin,
+          isBlacklisted: Boolean(c.isBlacklisted),
+          isBlocked: Boolean(c.isBlocked),
+          assignedBranch: c.assignedBranch,
+        }));
         setCustomers(mappedCust);
-        setSelectedCustomerName(mappedCust[0].name);
+        const firstActive = mappedCust.find((c) => !c.isBlacklisted) || mappedCust[0];
+        if (firstActive) {
+          setSelectedCustomerName(firstActive.name);
+        } else {
+          setSelectedCustomerName('Other');
+        }
+      } else {
+        setCustomers([]);
       }
     } catch (err) {
       console.error('Failed loading POS batch data:', err);
@@ -429,6 +489,16 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
         : grandTotalPHP,
       changeDuePHP: isSplit ? splitChangeDue : paymentMethod === 'Cash' ? changeDuePHP : 0,
       referenceNumber: referenceNumber || undefined,
+      chequeDetails:
+        paymentMethod === 'Cheque'
+          ? {
+              bankName: chequeBankName.trim() || 'Commercial Bank',
+              chequeNumber: referenceNumber.trim() || 'CHQ-001',
+              accountName: customer,
+              type: chequeType,
+              maturityDate: chequeMaturityDate || new Date().toISOString().split('T')[0],
+            }
+          : undefined,
     };
 
     // If client is currently offline, enqueue directly to IndexedDB
@@ -665,19 +735,22 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
           {/* Card-Type Items Grid */}
           {loading ? (
             <div style={{ textAlign: 'center', padding: '3rem', color: '#000000' }}>
-              Loading available stock at {branch} Branch...
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                <Loader2 size={20} className="animate-spin" /> Loading available stock at {branch} Branch...
+              </div>
             </div>
           ) : filteredBatches.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '3rem', color: '#000000', background: '#F8FAFC', borderRadius: '8px' }}>
               No available steel batches match your search criteria in {branch} Branch.
             </div>
           ) : (
-            <div className="pos-items-grid">
-              {filteredBatches.map((batch) => {
-                const inCart = cart.find((item) => item.batchId === batch.batchId);
-                const badgeTheme = getCategoryBadgeColor(batch.categoryName);
+            <>
+              <div className="pos-items-grid">
+                {filteredBatches.slice(0, catalogLimit).map((batch) => {
+                  const inCart = cart.find((item) => item.batchId === batch.batchId);
+                  const badgeTheme = getCategoryBadgeColor(batch.categoryName);
 
-                return (
+                  return (
                   <div
                     key={batch.batchId}
                     className={`pos-item-card ${inCart ? 'in-cart' : ''}`}
@@ -732,7 +805,7 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
                     <div>
                       <div className="card-stock-row" style={{ marginTop: '0.6rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <span className="stock-pill" style={{ background: '#ECFDF5', color: '#059669', border: '1px solid #A7F3D0', fontWeight: 700, fontSize: '0.75rem', padding: '0.2rem 0.5rem', borderRadius: '4px' }}>
-                          {batch.quantity} {batch.unitOfMeasure || 'pcs'} in stock
+                          {batch.quantity} {formatPosUnit(batch.unitOfMeasure)} in stock
                         </span>
                         <span className="price-pill" style={{ fontSize: '0.95rem', fontWeight: 800, color: '#000000' }}>
                           {formatPHP(batch.sellingPrice)}
@@ -754,7 +827,7 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
                       >
                         {inCart ? (
                           <>
-                            <Check size={14} style={{ color: '#059669' }} /> In Order ({inCart.quantityTons} {batch.unitOfMeasure || 'pcs'})
+                            <Check size={14} style={{ color: '#059669' }} /> In Order ({inCart.quantityTons} {formatPosUnit(batch.unitOfMeasure)})
                           </>
                         ) : (
                           <>
@@ -766,7 +839,20 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
                   </div>
                 );
               })}
-            </div>
+              </div>
+              {filteredBatches.length > catalogLimit && (
+                <div style={{ textAlign: 'center', marginTop: '1rem' }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setCatalogLimit((prev) => prev + 60)}
+                    style={{ padding: '0.5rem 1.25rem', fontSize: '0.85rem', fontWeight: 600 }}
+                  >
+                    Load More Products ({filteredBatches.length - catalogLimit} remaining)
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -794,33 +880,183 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
 
           <form onSubmit={(e) => { e.preventDefault(); if (cart.length > 0) setIsPaymentModalOpen(true); }}>
             {/* Customer Information */}
-            <div className="customer-section">
+            <div className="customer-section" ref={customerDropdownRef} style={{ position: 'relative' }}>
               <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#000000', marginBottom: '0.35rem' }}>
-                Customer / Billed Enterprise:
+                Customer / Billed Enterprise ({branch} Branch):
               </label>
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
-                <select
-                  value={selectedCustomerName}
-                  onChange={(e) => setSelectedCustomerName(e.target.value)}
-                  style={{ width: '100%', fontSize: '0.85rem' }}
+              <div style={{ position: 'relative' }}>
+                <input
+                  type="text"
+                  placeholder="Choose or search a customer"
+                  value={
+                    isCustomerDropdownOpen
+                      ? customerSearchQuery
+                      : selectedCustomerName === 'Other'
+                      ? 'Enter custom client / hauler'
+                      : selectedCustomerName
+                  }
+                  onFocus={() => {
+                    setCustomerSearchQuery('');
+                    setIsCustomerDropdownOpen(true);
+                  }}
+                  onChange={(e) => {
+                    setCustomerSearchQuery(e.target.value);
+                    if (!isCustomerDropdownOpen) setIsCustomerDropdownOpen(true);
+                  }}
+                  style={{ width: '100%', fontSize: '0.85rem', paddingRight: '2rem' }}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isCustomerDropdownOpen) setCustomerSearchQuery('');
+                    setIsCustomerDropdownOpen((prev) => !prev);
+                  }}
+                  aria-label="Toggle customer dropdown"
+                  style={{
+                    position: 'absolute',
+                    right: '0.45rem',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    background: 'none',
+                    border: 'none',
+                    color: '#64748B',
+                    cursor: 'pointer',
+                    padding: '0.15rem',
+                    display: 'flex',
+                    alignItems: 'center',
+                  }}
                 >
-                  {customers.map((c) => (
-                    <option key={c.name} value={c.name}>
-                      {c.name}
-                    </option>
-                  ))}
-                  <option value="Other">+ Enter Custom Client / Hauler</option>
-                </select>
+                  <ChevronDown size={16} />
+                </button>
               </div>
+
+              {isCustomerDropdownOpen && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    top: '100%',
+                    marginTop: '0.25rem',
+                    background: '#FFFFFF',
+                    border: '1px solid #CBD5E1',
+                    borderRadius: '8px',
+                    boxShadow: '0 10px 25px rgba(15, 23, 42, 0.15)',
+                    maxHeight: '220px',
+                    overflowY: 'auto',
+                    zIndex: 50,
+                  }}
+                >
+                  {filteredCustomers.map((c) => {
+                    const isBlacklisted = Boolean(c.isBlacklisted);
+                    return (
+                      <button
+                        key={c.name}
+                        type="button"
+                        disabled={isBlacklisted}
+                        onClick={() => {
+                          if (isBlacklisted) return;
+                          setSelectedCustomerName(c.name);
+                          setCustomerSearchQuery('');
+                          setIsCustomerDropdownOpen(false);
+                        }}
+                        style={{
+                          width: '100%',
+                          textAlign: 'left',
+                          padding: '0.55rem 0.75rem',
+                          border: 'none',
+                          borderBottom: '1px solid #F1F5F9',
+                          background: isBlacklisted
+                            ? '#FEF2F2'
+                            : selectedCustomerName === c.name
+                            ? '#E0F2FE'
+                            : '#FFFFFF',
+                          color: isBlacklisted ? '#991B1B' : '#0F172A',
+                          fontSize: '0.85rem',
+                          fontWeight: selectedCustomerName === c.name ? 700 : 500,
+                          cursor: isBlacklisted ? 'not-allowed' : 'pointer',
+                          opacity: isBlacklisted ? 0.75 : 1,
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '0.5rem',
+                        }}
+                      >
+                        <span>{c.name}</span>
+                        {isBlacklisted && (
+                          <span
+                            style={{
+                              fontSize: '0.68rem',
+                              fontWeight: 700,
+                              color: '#DC2626',
+                              background: '#FEE2E2',
+                              border: '1px solid #FECACA',
+                              padding: '0.1rem 0.4rem',
+                              borderRadius: '999px',
+                            }}
+                          >
+                            BLACKLISTED
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {filteredCustomers.length === 0 && (
+                    <div style={{ padding: '0.6rem 0.75rem', fontSize: '0.8rem', color: '#64748B' }}>
+                      No matching customers found.
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCustomerName('Other');
+                      setCustomerSearchQuery('');
+                      setIsCustomerDropdownOpen(false);
+                    }}
+                    style={{
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '0.6rem 0.75rem',
+                      border: 'none',
+                      borderTop: '1px solid #CBD5E1',
+                      background: selectedCustomerName === 'Other' ? '#FEF3C7' : '#F8FAFC',
+                      color: '#0369A1',
+                      fontSize: '0.85rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Enter custom client / hauler
+                  </button>
+                </div>
+              )}
 
               {selectedCustomerName === 'Other' && (
                 <input
                   type="text"
+                  placeholder="Enter custom client / hauler name"
                   value={customCustomerInput}
                   onChange={(e) => setCustomCustomerInput(e.target.value)}
-                  style={{ marginTop: '0.5rem' }}
+                  style={{ marginTop: '0.5rem', width: '100%' }}
                   required
                 />
+              )}
+
+              {customers.some((c) => c.name === selectedCustomerName && c.isBlacklisted) && (
+                <div
+                  style={{
+                    marginTop: '0.5rem',
+                    padding: '0.5rem 0.65rem',
+                    background: '#FEF2F2',
+                    border: '1px solid #FECACA',
+                    borderRadius: '6px',
+                    color: '#DC2626',
+                    fontSize: '0.78rem',
+                    fontWeight: 600,
+                  }}
+                >
+                  This customer is blacklisted. Checkout and order inputs are disabled.
+                </div>
               )}
             </div>
 
@@ -859,7 +1095,7 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
                         className="qty-input"
                         title="Quantity ordered"
                       />
-                      <span style={{ fontSize: '0.75rem', color: '#000000' }}>{item.unitOfMeasure || 'pc'}</span>
+                      <span style={{ fontSize: '0.75rem', color: '#000000' }}>{formatPosUnit(item.unitOfMeasure)}</span>
                     </div>
 
                     <div className="cart-item-total" style={{ fontWeight: 700 }}>
@@ -1007,7 +1243,7 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
               <button
                 type="button"
                 className="checkout-submit-btn"
-                disabled={cart.length === 0}
+                disabled={cart.length === 0 || customers.some((c) => c.name === selectedCustomerName && c.isBlacklisted)}
                 onClick={() => setIsReviewCartModalOpen(true)}
                 style={{
                   width: '100%',
@@ -1018,12 +1254,12 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
                   alignItems: 'center',
                   justifyContent: 'center',
                   gap: '0.5rem',
-                  cursor: cart.length === 0 ? 'not-allowed' : 'pointer',
-                  background: cart.length === 0 ? '#94A3B8' : '#0284C7',
+                  cursor: cart.length === 0 || customers.some((c) => c.name === selectedCustomerName && c.isBlacklisted) ? 'not-allowed' : 'pointer',
+                  background: cart.length === 0 || customers.some((c) => c.name === selectedCustomerName && c.isBlacklisted) ? '#94A3B8' : '#0284C7',
                   color: '#FFFFFF',
                   borderRadius: '6px',
                   border: 'none',
-                  boxShadow: cart.length === 0 ? 'none' : '0 4px 6px -1px rgba(2, 132, 199, 0.3)',
+                  boxShadow: cart.length === 0 || customers.some((c) => c.name === selectedCustomerName && c.isBlacklisted) ? 'none' : '0 4px 6px -1px rgba(2, 132, 199, 0.3)',
                 }}
               >
                 <CreditCard size={18} /> Proceed to Payment
@@ -1090,7 +1326,7 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
                             <div style={{ fontSize: '0.72rem', color: '#000000' }}>{item.sku} • {item.dimensions}</div>
                           </td>
                           <td style={{ padding: '0.6rem', textAlign: 'center', fontWeight: 700, color: '#000000' }}>
-                            {item.quantityTons} {item.unitOfMeasure || 'pcs'}
+                            {item.quantityTons} {formatPosUnit(item.unitOfMeasure)}
                           </td>
                           <td style={{ padding: '0.6rem', textAlign: 'right', color: '#000000' }}>
                             {formatPHP(item.pricePerTonPHP)}
@@ -1357,20 +1593,60 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
               )}
 
               {paymentMethod === 'Cheque' && (
-                <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, padding: '1rem' }}>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#000000', marginBottom: '0.4rem' }}>
-                    Cheque # & Drawee Bank: <span style={{ color: '#DC2626' }}>*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={referenceNumber}
-                    onChange={(e) => setReferenceNumber(e.target.value)}
-                    placeholder="e.g. CHQ-991204 (Metrobank Davao)"
-                    required
-                    style={{ width: '100%', padding: '0.55rem', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: '0.9rem', background: '#FFFFFF', color: '#000000' }}
-                    autoFocus
-                  />
-                  <div style={{ fontSize: '0.72rem', color: '#000000', marginTop: 4 }}>
+                <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#000000', marginBottom: '0.3rem' }}>
+                      Cheque Number: <span style={{ color: '#DC2626' }}>*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={referenceNumber}
+                      onChange={(e) => setReferenceNumber(e.target.value)}
+                      placeholder="e.g. CHQ-991204"
+                      required
+                      style={{ width: '100%', padding: '0.5rem', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: '0.9rem', background: '#FFFFFF', color: '#000000' }}
+                      autoFocus
+                    />
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#000000', marginBottom: '0.25rem' }}>
+                        Drawee Bank:
+                      </label>
+                      <input
+                        type="text"
+                        value={chequeBankName}
+                        onChange={(e) => setChequeBankName(e.target.value)}
+                        placeholder="e.g. BDO Unibank"
+                        style={{ width: '100%', padding: '0.45rem', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: '0.85rem', background: '#FFFFFF', color: '#000000' }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#000000', marginBottom: '0.25rem' }}>
+                        Cheque Type:
+                      </label>
+                      <select
+                        value={chequeType}
+                        onChange={(e) => setChequeType(Number(e.target.value) as 0 | 1)}
+                        style={{ width: '100%', padding: '0.45rem', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: '0.85rem', background: '#FFFFFF', color: '#000000' }}
+                      >
+                        <option value={1}>Post-Dated Cheque (PDC)</option>
+                        <option value={0}>Current Cheque</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#000000', marginBottom: '0.25rem' }}>
+                      Maturity / Clearing Date:
+                    </label>
+                    <input
+                      type="date"
+                      value={chequeMaturityDate}
+                      onChange={(e) => setChequeMaturityDate(e.target.value)}
+                      style={{ width: '100%', padding: '0.45rem', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: '0.85rem', background: '#FFFFFF', color: '#000000' }}
+                    />
+                  </div>
+                  <div style={{ fontSize: '0.72rem', color: '#000000' }}>
                     Automatically tracked in the Cheque & PDC Management register as Pending clearing.
                   </div>
                 </div>
@@ -1594,7 +1870,7 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
                         <div style={{ fontSize: '0.7rem', color: '#000000' }}>{it.sku || it.dimensions}</div>
                       </td>
                       <td style={{ fontFamily: 'monospace', fontSize: '0.75rem' }}>{it.batchCode || it.heatNumber}</td>
-                      <td style={{ textAlign: 'right' }}>{it.quantityTons} {it.unitOfMeasure || 'pcs'}</td>
+                      <td style={{ textAlign: 'right' }}>{it.quantityTons} {formatPosUnit(it.unitOfMeasure)}</td>
                       <td style={{ textAlign: 'right' }}>{formatPHP(it.pricePerTonPHP)}</td>
                       <td style={{ textAlign: 'right', fontWeight: 700 }}>{formatPHP(it.lineTotalPHP)}</td>
                     </tr>

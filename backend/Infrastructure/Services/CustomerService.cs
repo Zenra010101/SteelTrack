@@ -36,12 +36,81 @@ public class CustomerService : ICustomerService
         _auditService = auditService;
     }
 
+    private static bool IsEnterpriseOwner(string? role) =>
+        !string.IsNullOrWhiteSpace(role) && (
+            string.Equals(role, RoleNames.Owner, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(role, RoleNames.SuperAdmin, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase));
+
+    private async Task<(Guid? BranchId, bool HasAccess)> ResolveScopedBranchIdAsync(
+        Guid? userId,
+        string? role,
+        string? requestedBranch,
+        CancellationToken cancellationToken)
+    {
+        if (IsEnterpriseOwner(role))
+        {
+            if (!string.IsNullOrWhiteSpace(requestedBranch) &&
+                !string.Equals(requestedBranch, "All", StringComparison.OrdinalIgnoreCase))
+            {
+                var term = requestedBranch.Trim().ToLower();
+                var branch = await _context.Branches.AsNoTracking()
+                    .FirstOrDefaultAsync(b => b.Name.ToLower() == term || b.Code.ToLower() == term, cancellationToken);
+                return branch != null ? (branch.Id, true) : (null, false);
+            }
+            return (null, true);
+        }
+
+        if (!userId.HasValue)
+            return (null, false);
+
+        var callerBranchId = await _context.Users.AsNoTracking()
+            .Where(u => u.Id == userId.Value)
+            .Select(u => u.BranchId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return callerBranchId.HasValue ? (callerBranchId.Value, true) : (null, false);
+    }
+
+    private async Task<Guid?> ResolveCustomerBranchIdAsync(
+        Guid? requestedBranchId,
+        string? requestedBranch,
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        if (requestedBranchId.HasValue)
+            return requestedBranchId.Value;
+
+        if (!string.IsNullOrWhiteSpace(requestedBranch))
+        {
+            var term = requestedBranch.Trim().ToLower();
+            var branch = await _context.Branches.AsNoTracking()
+                .FirstOrDefaultAsync(b => b.Name.ToLower() == term || b.Code.ToLower() == term, cancellationToken);
+            if (branch != null)
+                return branch.Id;
+        }
+
+        return await _context.Users.AsNoTracking()
+            .Where(u => u.Id == userId)
+            .Select(u => u.BranchId)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
     public async Task<CustomersSummaryDto> GetSummaryAsync(
         string? search,
         bool includeInactive,
+        Guid? userId = null,
+        string? role = null,
+        string? branch = null,
         CancellationToken cancellationToken = default)
     {
-        var customers = BuildFilteredCustomersQuery(search, includeInactive);
+        var (scopedBranchId, hasAccess) = await ResolveScopedBranchIdAsync(userId, role, branch, cancellationToken);
+        if (!hasAccess)
+        {
+            return new CustomersSummaryDto();
+        }
+
+        var customers = BuildFilteredCustomersQuery(search, includeInactive, scopedBranchId);
         var today = DateTime.UtcNow.Date;
 
         var totalCount = await customers.CountAsync(cancellationToken);
@@ -68,13 +137,27 @@ public class CustomerService : ICustomerService
 
     public async Task<PagedResult<CustomerDto>> GetPagedAsync(
         CustomerListQuery query,
+        Guid? userId = null,
+        string? role = null,
         CancellationToken cancellationToken = default)
     {
         var page = Math.Max(1, query.Page);
         var pageSize = Math.Clamp(query.PageSize, 10, 200);
 
+        var (scopedBranchId, hasAccess) = await ResolveScopedBranchIdAsync(userId, role, query.Branch, cancellationToken);
+        if (!hasAccess)
+        {
+            return new PagedResult<CustomerDto>
+            {
+                Items = [],
+                TotalCount = 0,
+                Page = page,
+                PageSize = pageSize
+            };
+        }
+
         var (customers, totalCount) = await _customerRepository.SearchPagedAsync(
-            query.Search, query.IncludeInactive, page, pageSize, cancellationToken);
+            query.Search, query.IncludeInactive, page, pageSize, scopedBranchId, cancellationToken);
 
         var metrics = await LoadBatchMetricsAsync(customers.Select(c => c.Id).ToList(), cancellationToken);
         var items = customers.Select(c => MapCustomerDto(c, metrics.GetValueOrDefault(c.Id))).ToList();
@@ -91,17 +174,43 @@ public class CustomerService : ICustomerService
     public async Task<IReadOnlyList<CustomerDto>> GetAllAsync(
         string? search,
         bool includeInactive,
+        Guid? userId = null,
+        string? role = null,
+        string? branch = null,
         CancellationToken cancellationToken = default)
     {
-        var customers = await _customerRepository.SearchAsync(search, includeInactive, cancellationToken);
+        var (scopedBranchId, hasAccess) = await ResolveScopedBranchIdAsync(userId, role, branch, cancellationToken);
+        if (!hasAccess)
+        {
+            return [];
+        }
+
+        var customers = await _customerRepository.SearchAsync(search, includeInactive, scopedBranchId, cancellationToken);
         var metrics = await LoadBatchMetricsAsync(customers.Select(c => c.Id).ToList(), cancellationToken);
         return customers.Select(c => MapCustomerDto(c, metrics.GetValueOrDefault(c.Id))).ToList();
     }
 
-    public async Task<CustomerDto> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<CustomerDto> GetByIdAsync(
+        Guid id,
+        Guid? userId = null,
+        string? role = null,
+        CancellationToken cancellationToken = default)
     {
-        var c = await _customerRepository.GetByIdAsync(id, cancellationToken)
+        var c = await _context.Customers.AsNoTracking()
+            .Include(x => x.Branch)
+            .Include(x => x.CreatedByUser)
+                .ThenInclude(u => u!.Branch)
+            .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
             ?? throw new NotFoundException("Customer not found");
+
+        if (userId.HasValue && !IsEnterpriseOwner(role))
+        {
+            var (scopedBranchId, hasAccess) = await ResolveScopedBranchIdAsync(userId, role, null, cancellationToken);
+            var customerBranchId = c.BranchId ?? c.CreatedByUser?.BranchId;
+            if (!hasAccess || customerBranchId != scopedBranchId)
+                throw new ForbiddenException("You do not have permission to access customers from another branch.");
+        }
+
         return MapCustomerDto(c, await LoadSingleMetricsAsync(c.Id, cancellationToken));
     }
 
@@ -372,6 +481,7 @@ public class CustomerService : ICustomerService
             ? await _customerRepository.GenerateCustomerCodeAsync(cancellationToken)
             : request.CustomerCode.Trim().ToUpperInvariant();
 
+        var branchId = await ResolveCustomerBranchIdAsync(request.BranchId, request.Branch, userId, cancellationToken);
         var customer = new Customer
         {
             CustomerCode = customerCode,
@@ -392,6 +502,7 @@ public class CustomerService : ICustomerService
             IsActive = request.IsActive && !request.IsBlacklisted && !request.IsBlocked,
             IsBlocked = request.IsBlocked,
             IsBlacklisted = request.IsBlacklisted,
+            BranchId = branchId,
             CreatedByUserId = userId
         };
 
@@ -432,6 +543,12 @@ public class CustomerService : ICustomerService
         customer.IsActive = request.IsActive && !request.IsBlacklisted && !request.IsBlocked;
         customer.IsBlocked = request.IsBlocked;
         customer.IsBlacklisted = request.IsBlacklisted;
+        if (request.BranchId.HasValue || !string.IsNullOrWhiteSpace(request.Branch))
+        {
+            var resolvedBranchId = await ResolveCustomerBranchIdAsync(request.BranchId, request.Branch, userId, cancellationToken);
+            if (resolvedBranchId.HasValue)
+                customer.BranchId = resolvedBranchId.Value;
+        }
 
         await _customerRepository.UpdateAsync(customer, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -445,11 +562,17 @@ public class CustomerService : ICustomerService
         return MapCustomerDto(customer, await LoadSingleMetricsAsync(customer.Id, cancellationToken));
     }
 
-    private IQueryable<Customer> BuildFilteredCustomersQuery(string? search, bool includeInactive)
+    private IQueryable<Customer> BuildFilteredCustomersQuery(string? search, bool includeInactive, Guid? branchId = null)
     {
         var query = _context.Customers.AsNoTracking();
         if (!includeInactive)
             query = query.Where(c => c.IsActive);
+        if (branchId.HasValue)
+        {
+            query = query.Where(c =>
+                c.BranchId == branchId.Value ||
+                (c.BranchId == null && c.CreatedByUser != null && c.CreatedByUser.BranchId == branchId.Value));
+        }
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim().ToLower();
@@ -572,6 +695,8 @@ public class CustomerService : ICustomerService
             OutstandingBalance = metrics.Outstanding,
             IsActive = c.IsActive,
             IsBlacklisted = c.IsBlacklisted,
+            BranchId = c.BranchId ?? c.CreatedByUser?.BranchId,
+            Branch = c.Branch?.Name ?? c.CreatedByUser?.Branch?.Name,
             Status = status,
             IsOverCreditLimit = overLimit,
             LastPurchaseDate = metrics.LastPurchase,

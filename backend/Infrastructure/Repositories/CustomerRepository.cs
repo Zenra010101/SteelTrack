@@ -26,11 +26,13 @@ public class CustomerRepository : Repository<Customer>, ICustomerRepository
 
         bool includeInactive,
 
+        Guid? branchId = null,
+
         CancellationToken cancellationToken = default)
 
     {
 
-        var query = BuildSearchQuery(search, includeInactive);
+        var query = BuildSearchQuery(search, includeInactive, branchId);
 
         return await query.OrderBy(c => c.Name).AsNoTracking().ToListAsync(cancellationToken);
 
@@ -48,11 +50,13 @@ public class CustomerRepository : Repository<Customer>, ICustomerRepository
 
         int pageSize,
 
+        Guid? branchId = null,
+
         CancellationToken cancellationToken = default)
 
     {
 
-        var query = BuildSearchQuery(search, includeInactive);
+        var query = BuildSearchQuery(search, includeInactive, branchId);
 
         var totalCount = await query.CountAsync(cancellationToken);
 
@@ -84,15 +88,26 @@ public class CustomerRepository : Repository<Customer>, ICustomerRepository
 
 
 
-    private IQueryable<Customer> BuildSearchQuery(string? search, bool includeInactive)
+    private IQueryable<Customer> BuildSearchQuery(string? search, bool includeInactive, Guid? branchId = null)
 
     {
 
-        var query = DbSet.AsQueryable();
+        var query = DbSet
+            .Include(c => c.Branch)
+            .Include(c => c.CreatedByUser)
+                .ThenInclude(u => u!.Branch)
+            .AsQueryable();
 
         if (!includeInactive)
 
             query = query.Where(c => c.IsActive);
+
+        if (branchId.HasValue)
+        {
+            query = query.Where(c =>
+                c.BranchId == branchId.Value ||
+                (c.BranchId == null && c.CreatedByUser != null && c.CreatedByUser.BranchId == branchId.Value));
+        }
 
 
 

@@ -73,6 +73,8 @@ public class AppDbContext : DbContext
             e.Property(x => x.Name).HasMaxLength(200);
             e.Property(x => x.Code).HasMaxLength(30);
             e.Property(x => x.Address).HasMaxLength(500);
+            e.Property(x => x.ContactNumber).HasMaxLength(50);
+            e.Property(x => x.ManagerName).HasMaxLength(200);
         });
 
         modelBuilder.Entity<Role>(e =>
@@ -203,6 +205,7 @@ public class AppDbContext : DbContext
             e.Property(x => x.CustomPaymentTerms).HasMaxLength(200);
             e.Property(x => x.Notes).HasMaxLength(2000);
             e.Property(x => x.CreditLimit).HasPrecision(18, 2);
+            e.HasOne(x => x.Branch).WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.SetNull);
             e.HasOne(x => x.CreatedByUser).WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.SetNull);
         });
 

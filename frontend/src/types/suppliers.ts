@@ -43,6 +43,18 @@ export interface CustomerMaster {
   contactPhone: string;
   contactEmail: string;
   creditLimitPHP: number;
+  enableCredit?: boolean;
+  customerType?: number;
+  paymentTerms?: number;
+  paymentTermsLabel?: string;
+  dueDays?: number;
+  customPaymentTerms?: string;
+  allowCheque?: boolean;
+  isActive?: boolean;
+  isBlocked?: boolean;
+  isBlacklisted?: boolean;
+  notes?: string;
+  outstandingBalance?: number;
   termsDays: number;
   status: 'Active' | 'On Hold' | 'Blocked';
   assignedBranch: BranchLocation;

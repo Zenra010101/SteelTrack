@@ -207,6 +207,27 @@ if (CatalogImportCli.IsCatalogImportCommand(args))
 if (AdminCli.IsAdminCommand(args))
     Environment.Exit(await AdminCli.RunAsync(app, args));
 
+// Ensure incremental schema columns exist on PostgreSQL without dropping data
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetService<AppDbContext>();
+    if (db != null && db.Database.IsNpgsql())
+    {
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync("""
+                ALTER TABLE "Branches" ADD COLUMN IF NOT EXISTS "ContactNumber" character varying(50);
+                ALTER TABLE "Branches" ADD COLUMN IF NOT EXISTS "ManagerName" character varying(200);
+                ALTER TABLE "Customers" ADD COLUMN IF NOT EXISTS "BranchId" uuid NULL;
+                """);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[SchemaCheck] Non-fatal schema check notice: {ex.Message}");
+        }
+    }
+}
+
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 
 // Configure HTTP request pipeline

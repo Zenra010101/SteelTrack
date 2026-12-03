@@ -67,14 +67,35 @@ public class BranchesController : ControllerBase
     {
         if (_dbContext != null)
         {
-            try
+            var dbBranches = await _dbContext.Branches.AsNoTracking().OrderBy(b => b.Name).ToListAsync();
+            if (dbBranches.Any())
             {
-                var dbBranches = await _dbContext.Branches.AsNoTracking().OrderBy(b => b.Name).ToListAsync();
-                if (dbBranches.Any()) return Ok(dbBranches);
-            }
-            catch
-            {
-                // Fallback to in-memory if DB connection is unavailable
+                var branchManagers = await _dbContext.Users
+                    .Include(u => u.Role)
+                    .AsNoTracking()
+                    .Where(u => u.IsActive && u.BranchId != null &&
+                                u.Role != null &&
+                                (u.Role.Name == "Branch Manager" || u.Role.Name == "BranchManager"))
+                    .ToListAsync();
+
+                var result = dbBranches.Select(b =>
+                {
+                    var fallbackManager = branchManagers
+                        .FirstOrDefault(u => u.BranchId == b.Id)?.FullName;
+                    return new
+                    {
+                        b.Id,
+                        b.Code,
+                        b.Name,
+                        b.Address,
+                        b.ContactNumber,
+                        ManagerName = !string.IsNullOrWhiteSpace(b.ManagerName) ? b.ManagerName : fallbackManager,
+                        b.IsActive,
+                        b.CreatedAt,
+                        b.UpdatedAt
+                    };
+                });
+                return Ok(result);
             }
         }
         return Ok(_fallbackBranches);
@@ -107,21 +128,46 @@ public class BranchesController : ControllerBase
     {
         if (_dbContext != null && Guid.TryParse(id, out var branchGuid))
         {
-            try
+            var branch = await _dbContext.Branches.FindAsync(branchGuid);
+            if (branch == null)
             {
-                var branch = await _dbContext.Branches.FindAsync(branchGuid);
-                if (branch != null)
-                {
-                    if (!string.IsNullOrWhiteSpace(request.Name)) branch.Name = request.Name.Trim();
-                    if (request.Address != null) branch.Address = request.Address.Trim();
-                    if (request.IsActive.HasValue) branch.IsActive = request.IsActive.Value;
-                    branch.UpdatedAt = DateTime.UtcNow;
+                return NotFound(new { message = $"Branch with ID '{id}' not found." });
+            }
 
-                    await _dbContext.SaveChangesAsync();
-                    return Ok(branch);
+            if (!string.IsNullOrWhiteSpace(request.Name)) branch.Name = request.Name.Trim();
+            if (request.Address != null) branch.Address = request.Address.Trim();
+            if (request.ContactNumber != null) branch.ContactNumber = request.ContactNumber.Trim();
+            if (request.ManagerName != null)
+            {
+                var trimmedManager = request.ManagerName.Trim();
+                branch.ManagerName = string.IsNullOrEmpty(trimmedManager) ? null : trimmedManager;
+
+                if (!string.IsNullOrEmpty(trimmedManager))
+                {
+                    var mgrUser = await _dbContext.Users
+                        .FirstOrDefaultAsync(u => u.FullName.ToLower() == trimmedManager.ToLower());
+                    if (mgrUser != null && mgrUser.BranchId != branch.Id)
+                    {
+                        mgrUser.BranchId = branch.Id;
+                    }
                 }
             }
-            catch { }
+            if (request.IsActive.HasValue) branch.IsActive = request.IsActive.Value;
+            branch.UpdatedAt = DateTime.UtcNow;
+
+            await _dbContext.SaveChangesAsync();
+            return Ok(new
+            {
+                branch.Id,
+                branch.Code,
+                branch.Name,
+                branch.Address,
+                branch.ContactNumber,
+                branch.ManagerName,
+                branch.IsActive,
+                branch.CreatedAt,
+                branch.UpdatedAt
+            });
         }
 
         var fallback = _fallbackBranches.FirstOrDefault(b => b.Id.ToString().Equals(id, StringComparison.OrdinalIgnoreCase) || b.Code.Equals(id, StringComparison.OrdinalIgnoreCase));
@@ -129,6 +175,8 @@ public class BranchesController : ControllerBase
 
         if (!string.IsNullOrWhiteSpace(request.Name)) fallback.Name = request.Name.Trim();
         if (request.Address != null) fallback.Address = request.Address.Trim();
+        if (request.ContactNumber != null) fallback.ContactNumber = request.ContactNumber.Trim();
+        if (request.ManagerName != null) fallback.ManagerName = request.ManagerName.Trim();
         if (request.IsActive.HasValue) fallback.IsActive = request.IsActive.Value;
         fallback.UpdatedAt = DateTime.UtcNow;
 
@@ -151,6 +199,8 @@ public class BranchesController : ControllerBase
             Code = request.Code.Trim().ToUpperInvariant(),
             Name = request.Name.Trim(),
             Address = request.Address?.Trim(),
+            ContactNumber = request.ContactNumber?.Trim(),
+            ManagerName = request.ManagerName?.Trim(),
             IsActive = request.IsActive ?? true,
             CreatedAt = DateTime.UtcNow
         };

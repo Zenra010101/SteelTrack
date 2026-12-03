@@ -30,9 +30,10 @@ public class CustomersController : ControllerBase
     public async Task<ActionResult<ApiResponse<CustomersSummaryDto>>> GetSummary(
         [FromQuery] string? search,
         [FromQuery] bool includeInactive = false,
+        [FromQuery] string? branch = null,
         CancellationToken cancellationToken = default)
     {
-        var summary = await _customerService.GetSummaryAsync(search, includeInactive, cancellationToken);
+        var summary = await _customerService.GetSummaryAsync(search, includeInactive, UserId, Role, branch, cancellationToken);
         return Ok(ApiResponse<CustomersSummaryDto>.Ok(summary));
     }
 
@@ -43,11 +44,11 @@ public class CustomersController : ControllerBase
     {
         if (query.Page > 0)
         {
-            var paged = await _customerService.GetPagedAsync(query, cancellationToken);
+            var paged = await _customerService.GetPagedAsync(query, UserId, Role, cancellationToken);
             return Ok(ApiResponse<PagedResult<CustomerDto>>.Ok(paged));
         }
 
-        var list = await _customerService.GetAllAsync(query.Search, query.IncludeInactive, cancellationToken);
+        var list = await _customerService.GetAllAsync(query.Search, query.IncludeInactive, UserId, Role, query.Branch, cancellationToken);
         return Ok(ApiResponse<IReadOnlyList<CustomerDto>>.Ok(list));
     }
 
@@ -56,7 +57,7 @@ public class CustomersController : ControllerBase
         Guid id,
         CancellationToken cancellationToken = default)
     {
-        var customer = await _customerService.GetByIdAsync(id, cancellationToken);
+        var customer = await _customerService.GetByIdAsync(id, UserId, Role, cancellationToken);
         return Ok(ApiResponse<CustomerDto>.Ok(customer));
     }
 
@@ -84,6 +85,22 @@ public class CustomersController : ControllerBase
     {
         var bytes = await _exportService.ExportStatementPdfAsync(id, UserId, Role, cancellationToken);
         return File(bytes, "application/pdf", $"statement-{id}.pdf");
+    }
+
+    [HttpGet("payment-terms")]
+    public ActionResult<ApiResponse<IReadOnlyList<object>>> GetPaymentTerms()
+    {
+        var terms = new[]
+        {
+            new { value = (int)SteelTrack.Domain.Enums.SupplierPaymentTerms.Cod, code = "Cod", label = "Cash on Delivery (COD)", defaultDueDays = 0 },
+            new { value = (int)SteelTrack.Domain.Enums.SupplierPaymentTerms.Net7, code = "Net7", label = "Net 7 Days", defaultDueDays = 7 },
+            new { value = (int)SteelTrack.Domain.Enums.SupplierPaymentTerms.Net15, code = "Net15", label = "Net 15 Days", defaultDueDays = 15 },
+            new { value = (int)SteelTrack.Domain.Enums.SupplierPaymentTerms.Net30, code = "Net30", label = "Net 30 Days", defaultDueDays = 30 },
+            new { value = (int)SteelTrack.Domain.Enums.SupplierPaymentTerms.Net60, code = "Net60", label = "Net 60 Days", defaultDueDays = 60 },
+            new { value = (int)SteelTrack.Domain.Enums.SupplierPaymentTerms.ChequeBasis, code = "ChequeBasis", label = "Cheque Basis / PDC", defaultDueDays = 30 },
+            new { value = (int)SteelTrack.Domain.Enums.SupplierPaymentTerms.Custom, code = "Custom", label = "Custom Terms", defaultDueDays = 30 },
+        };
+        return Ok(ApiResponse<IReadOnlyList<object>>.Ok(terms));
     }
 
     [HttpGet("next-code")]
