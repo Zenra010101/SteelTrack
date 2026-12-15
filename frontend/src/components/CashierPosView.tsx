@@ -24,6 +24,7 @@ import {
 import { BranchLocation } from '../types/auth';
 import type { PosTransaction, PosCartItem, SteelCategory } from '../types/pos';
 import { fetchPosBatches, processPosSale, fetchCustomers, type PosBatchItem } from '../services/api';
+import { onInventoryChanged, onPriceChanged, onSaleCompleted } from '../services/signalrService';
 import { printReceiptPdf } from '../utils/tableExport';
 import { formatPHP } from '../utils/currency';
 import {
@@ -182,6 +183,24 @@ export function CashierPosView({ branch, cashierName }: CashierPosViewProps) {
       setLoading(false);
     }
   }, [branch, selectedCategory, debouncedSearch]);
+
+  // Real-time SignalR sync for POS stock, pricing, and completed sales
+  useEffect(() => {
+    const unsubInv = onInventoryChanged(() => {
+      void loadData();
+    });
+    const unsubPrice = onPriceChanged(() => {
+      void loadData();
+    });
+    const unsubSale = onSaleCompleted(() => {
+      void loadData();
+    });
+    return () => {
+      unsubInv();
+      unsubPrice();
+      unsubSale();
+    };
+  }, [loadData]);
 
   const refreshOfflineCount = useCallback(async () => {
     try {

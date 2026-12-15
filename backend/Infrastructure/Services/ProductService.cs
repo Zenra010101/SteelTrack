@@ -1781,11 +1781,16 @@ public class ProductService : IProductService
 
 
 
+        var currentMonthStart = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+
         foreach (var product in activeProducts)
 
         {
 
             var productSales = salesHistory.Where(s => s.ProductId == product.Id).ToList();
+            // Exclude the current in-progress month from the forecast baseline so live POS
+            // transactions update ActualQuantity without mutating Forecasted Demand.
+            var completedProductSales = productSales.Where(s => s.CreatedAt < currentMonthStart).ToList();
 
             var productCat = categories.FirstOrDefault(c => c.Id == product.CategoryId);
 
@@ -1809,21 +1814,21 @@ public class ProductService : IProductService
 
                 double baselineQty = 0;
 
-                if (productSales.Any())
+                if (completedProductSales.Any())
 
                 {
 
-                    // Calculate overall average monthly sales
+                    // Calculate overall average monthly sales from completed historical months
 
-                    var distinctMonthsCount = productSales.Select(s => $"{s.CreatedAt.Year}-{s.CreatedAt.Month}").Distinct().Count();
+                    var distinctMonthsCount = completedProductSales.Select(s => $"{s.CreatedAt.Year}-{s.CreatedAt.Month}").Distinct().Count();
 
-                    double avgMonthly = (double)productSales.Sum(s => s.Quantity) / Math.Max(1, distinctMonthsCount);
+                    double avgMonthly = (double)completedProductSales.Sum(s => s.Quantity) / Math.Max(1, distinctMonthsCount);
 
 
 
-                    // Average sales for this specific calendar month across years
+                    // Average sales for this specific calendar month across completed historical years
 
-                    var specificMonthSales = productSales.Where(s => s.CreatedAt.Month == targetMonth.Month).ToList();
+                    var specificMonthSales = completedProductSales.Where(s => s.CreatedAt.Month == targetMonth.Month).ToList();
 
                     if (specificMonthSales.Any())
 

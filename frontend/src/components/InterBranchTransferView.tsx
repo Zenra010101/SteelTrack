@@ -18,6 +18,7 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import { fetchTransfers, createTransferRequest, updateTransferStatus, fetchBranchProducts } from '../services/api';
+import { onTransferRequested, onApprovalRequired, onInventoryChanged } from '../services/signalrService';
 import { TableExportButtons } from './TableExportButtons';
 import type { StockTransferRequest, TransferStatus } from '../types/transfer';
 import { BranchLocation, UserRole } from '../types/auth';
@@ -146,6 +147,20 @@ export function InterBranchTransferView({
 
   useEffect(() => {
     loadTransfersAndInventory();
+    const unsubTransfer = onTransferRequested(() => {
+      void loadTransfersAndInventory();
+    });
+    const unsubApproval = onApprovalRequired(() => {
+      void loadTransfersAndInventory();
+    });
+    const unsubInv = onInventoryChanged(() => {
+      void loadTransfersAndInventory();
+    });
+    return () => {
+      unsubTransfer();
+      unsubApproval();
+      unsubInv();
+    };
   }, [loadTransfersAndInventory]);
 
   // Filtered & paginated transfers

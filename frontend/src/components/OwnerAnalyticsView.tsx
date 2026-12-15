@@ -1,10 +1,11 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useCallback } from 'react';
 import { BarChart3, TrendingUp, Building2, Layers, RefreshCw, Calendar } from 'lucide-react';
 import { BranchLocation } from '../types/auth';
 import { fetchInventory, fetchPosTransactions, fetchBranches, fetchDashboardMetrics } from '../services/api';
 import { isDateInTimeframe, type RevenueTimeframe } from './DashboardView';
 import { TableExportButtons } from './TableExportButtons';
 import { formatPHP } from '../utils/currency';
+import { onSaleCompleted, onInventoryChanged } from '../services/signalrService';
 
 export function OwnerAnalyticsView() {
   const [loading, setLoading] = useState(true);
@@ -14,7 +15,7 @@ export function OwnerAnalyticsView() {
   const [, setDashboardMetrics] = useState<any>(null);
   const [timeframe, setTimeframe] = useState<RevenueTimeframe>('Monthly');
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const [invRes, salesRes, branchRes, dashRes] = await Promise.all([
@@ -33,11 +34,21 @@ export function OwnerAnalyticsView() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    void loadData();
+    const unsubSale = onSaleCompleted(() => {
+      void loadData();
+    });
+    const unsubInv = onInventoryChanged(() => {
+      void loadData();
+    });
+    return () => {
+      unsubSale();
+      unsubInv();
+    };
+  }, [loadData]);
 
   const branchData = useMemo(() => {
     const locations = [

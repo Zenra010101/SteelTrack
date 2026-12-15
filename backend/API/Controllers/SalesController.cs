@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using SteelTrack.Api.Hubs;
 using SteelTrack.Application.Common;
 using SteelTrack.Application.DTOs.Sales;
 using SteelTrack.Application.Exceptions;
@@ -6,6 +7,7 @@ using SteelTrack.Application.Interfaces;
 using SteelTrack.Domain.Constants;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 
 namespace SteelTrack.Api.Controllers;
@@ -16,8 +18,13 @@ namespace SteelTrack.Api.Controllers;
 public class SalesController : ControllerBase
 {
     private readonly ISaleService _saleService;
+    private readonly IHubContext<SteelTrackHub>? _hubContext;
 
-    public SalesController(ISaleService saleService) => _saleService = saleService;
+    public SalesController(ISaleService saleService, IHubContext<SteelTrackHub>? hubContext = null)
+    {
+        _saleService = saleService;
+        _hubContext = hubContext;
+    }
 
     private Guid UserId => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
     private string Role => User.FindFirstValue(ClaimTypes.Role)!;
@@ -83,6 +90,29 @@ public class SalesController : ControllerBase
         try
         {
             var sale = await _saleService.CreateAsync(request, UserId, cancellationToken);
+            if (_hubContext != null)
+            {
+                try
+                {
+                    await _hubContext.Clients.All.SendAsync("SaleCompleted", new
+                    {
+                        saleId = sale.Id.ToString(),
+                        branch = sale.Branch ?? request.Branch ?? string.Empty,
+                        totalAmount = sale.TotalAmount,
+                        cashierName = sale.CashierName ?? string.Empty,
+                        timestamp = DateTime.UtcNow
+                    }, cancellationToken);
+
+                    await _hubContext.Clients.All.SendAsync("InventoryChanged", new
+                    {
+                        productId = string.Empty,
+                        branchId = sale.Branch ?? request.Branch ?? string.Empty,
+                        newQuantity = 0,
+                        timestamp = DateTime.UtcNow
+                    }, cancellationToken);
+                }
+                catch { /* Non-fatal SignalR broadcast error */ }
+            }
             return Ok(ApiResponse<SaleDto>.Ok(sale, "Sale completed"));
         }
         catch (AppException ex)
@@ -109,6 +139,28 @@ public class SalesController : ControllerBase
         CancellationToken cancellationToken)
     {
         var sale = await _saleService.VoidAsync(id, request, UserId, Role, cancellationToken);
+        if (_hubContext != null)
+        {
+            try
+            {
+                await _hubContext.Clients.All.SendAsync("SaleCompleted", new
+                {
+                    saleId = sale.Id.ToString(),
+                    branch = sale.Branch ?? string.Empty,
+                    totalAmount = sale.TotalAmount,
+                    cashierName = sale.CashierName ?? string.Empty,
+                    timestamp = DateTime.UtcNow
+                }, cancellationToken);
+                await _hubContext.Clients.All.SendAsync("InventoryChanged", new
+                {
+                    productId = string.Empty,
+                    branchId = sale.Branch ?? string.Empty,
+                    newQuantity = 0,
+                    timestamp = DateTime.UtcNow
+                }, cancellationToken);
+            }
+            catch { /* Non-fatal SignalR broadcast error */ }
+        }
         return Ok(ApiResponse<SaleDto>.Ok(sale, "Sale voided"));
     }
 

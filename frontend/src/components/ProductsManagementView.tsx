@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Plus,
   Search,
@@ -27,6 +27,7 @@ import {
 } from '../services/api';
 import { TableExportButtons } from './TableExportButtons';
 import { formatPHP } from '../utils/currency';
+import { onPriceChanged, onInventoryChanged } from '../services/signalrService';
 
 interface ProductsManagementViewProps {
   userSession?: UserSession;
@@ -76,7 +77,7 @@ export function ProductsManagementView({ userSession: _userSession }: ProductsMa
   const [editReorderLevel, setEditReorderLevel] = useState<string>('');
   const [editIsActive, setEditIsActive] = useState<boolean>(true);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const [prodRes, catList, branchList] = await Promise.all([
@@ -100,12 +101,22 @@ export function ProductsManagementView({ userSession: _userSession }: ProductsMa
     } finally {
       setLoading(false);
     }
-  };
+  }, [search, selectedCategory, selectedGrade]);
 
   useEffect(() => {
     setCurrentPage(1);
-    loadData();
-  }, [search, selectedCategory, selectedGrade]);
+    void loadData();
+    const unsubPrice = onPriceChanged(() => {
+      void loadData();
+    });
+    const unsubInv = onInventoryChanged(() => {
+      void loadData();
+    });
+    return () => {
+      unsubPrice();
+      unsubInv();
+    };
+  }, [loadData]);
 
   const handlePrintBarcodePdf = (p: ProductItem) => {
     const printWindow = window.open('', '_blank', 'width=700,height=800');

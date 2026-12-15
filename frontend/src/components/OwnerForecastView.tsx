@@ -177,6 +177,7 @@ export function OwnerForecastView({ selectedBranch = 'All' }: OwnerForecastViewP
   // Historical inspection & comparison toggle
   const [showHistorical, setShowHistorical] = useState<boolean>(true);
   const [hoveredPointIdx, setHoveredPointIdx] = useState<number | null>(null);
+  const [hoveredActualIdx, setHoveredActualIdx] = useState<number | null>(null);
 
   // The window we ask the API for:
   // When showHistorical is enabled, query 4 months back so historical and forward forecast series can be compared
@@ -391,25 +392,31 @@ export function OwnerForecastView({ selectedBranch = 'All' }: OwnerForecastViewP
       r.predictedQuantity,
       r.actualQuantity,
     ]);
-    return Math.max(1, ...values) * 1.15;
+    return Math.max(10, ...values) * 1.15;
+  }, [series]);
+
+  const actualMaxVal = useMemo(() => {
+    const values = series.map((r) => r.actualQuantity).filter((v) => v > 0);
+    return Math.max(10, ...values, 0) * 1.15;
   }, [series]);
 
   const chartPoints = useMemo(() => {
     const count = series.length;
-    const spacing = count > 1 ? Math.min(200, 640 / (count - 1)) : 200;
-    const xOffset = count > 1 ? (760 - (count - 1) * spacing) / 2 : 400;
+    const spacing = count > 1 ? Math.min(180, 620 / (count - 1)) : 180;
+    const xOffset = count > 1 ? 75 + (660 - (count - 1) * spacing) / 2 : 405;
     return series.map((r, i) => ({
       row: r,
       x: xOffset + i * spacing,
-      yPred: 240 - (r.predictedQuantity / maxVal) * 190,
-      yUpper: 240 - (r.confidenceUpper / maxVal) * 190,
-      yLower: 240 - (r.confidenceLower / maxVal) * 190,
+      yPred: 235 - (r.predictedQuantity / maxVal) * 195,
+      yUpper: 235 - (r.confidenceUpper / maxVal) * 195,
+      yLower: 235 - (r.confidenceLower / maxVal) * 195,
       yActual:
-        r.actualQuantity > 0 ? 240 - (r.actualQuantity / maxVal) * 190 : null,
+        r.actualQuantity > 0 ? 235 - (r.actualQuantity / maxVal) * 195 : null,
+      yActualOnly: 235 - (r.actualQuantity / actualMaxVal) * 195,
       isForecast: r.month > currentMonthKey,
       isCurrent: r.month === currentMonthKey,
     }));
-  }, [series, maxVal, currentMonthKey]);
+  }, [series, maxVal, actualMaxVal, currentMonthKey]);
 
   const dividerIndex = chartPoints.findIndex((p) => p.isForecast);
 
@@ -1516,42 +1523,39 @@ export function OwnerForecastView({ selectedBranch = 'All' }: OwnerForecastViewP
       {/* Demand Forecast Section (Chart & Insights) */}
       {(activeViewTab === 'forecast' || activeViewTab === 'all') && (
         <>
-          {/* Interactive Demand Projection Graph */}
-          <div className="chart-card">
-            <div className="chart-legend" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem', flexWrap: 'wrap' }}>
-                <div className="legend-item">
-                  <span className="legend-dot actual" /> Actual Units Sold
-                </div>
-                <div className="legend-item">
-                  <span className="legend-dot predicted" /> Forecasted Demand Units
-                </div>
-              </div>
+          {/* 1. Forecasted vs Actual Demand Graph */}
+          <div className="chart-card" style={{ background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: '10px', padding: '1.25rem', marginBottom: '1.25rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '0.75rem' }}>
+              <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, color: '#0F172A' }}>
+                Forecasted vs. Actual Demand
+              </h3>
 
-              {/* Historical Inspection & Comparison Toggle */}
-              <button
-                type="button"
-                onClick={() => setShowHistorical(!showHistorical)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.45rem',
-                  padding: '0.35rem 0.85rem',
-                  borderRadius: '6px',
-                  fontSize: '0.78rem',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  background: showHistorical ? '#E0F2FE' : '#F8FAFC',
-                  color: showHistorical ? '#0284C7' : '#475569',
-                  border: showHistorical ? '1.5px solid #0284C7' : '1px solid #CBD5E1',
-                  transition: 'all 0.15s ease-in-out',
-                  boxShadow: showHistorical ? '0 1px 3px rgba(2, 132, 199, 0.2)' : 'none',
-                }}
-                title="Toggle inspection of historical monthly sales data side-by-side with forecast projection"
-              >
-                <History size={14} />
-                <span>{showHistorical ? 'Historical Comparison: Active' : 'Compare Historical Sales'}</span>
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                {/* Historical Inspection & Comparison Toggle */}
+                <button
+                  type="button"
+                  onClick={() => setShowHistorical(!showHistorical)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.45rem',
+                    padding: '0.35rem 0.85rem',
+                    borderRadius: '6px',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: showHistorical ? '#E0F2FE' : '#F8FAFC',
+                    color: showHistorical ? '#0284C7' : '#475569',
+                    border: showHistorical ? '1.5px solid #0284C7' : '1px solid #CBD5E1',
+                    transition: 'all 0.15s ease-in-out',
+                    boxShadow: showHistorical ? '0 1px 3px rgba(2, 132, 199, 0.2)' : 'none',
+                  }}
+                  title="Toggle inspection of historical monthly sales data side-by-side with forecast projection"
+                >
+                  <History size={14} />
+                  <span>{showHistorical ? 'Historical Comparison: Active' : 'Compare Historical Sales'}</span>
+                </button>
+              </div>
             </div>
 
             {isLoading ? (
@@ -1563,163 +1567,348 @@ export function OwnerForecastView({ selectedBranch = 'All' }: OwnerForecastViewP
                 No forecast rows for this selection.
               </div>
             ) : (
-              <div className="svg-chart-wrapper" style={{ position: 'relative' }}>
-                <svg
-                  viewBox="0 0 800 280"
-                  className="lstm-svg"
-                  onMouseLeave={() => setHoveredPointIdx(null)}
-                >
-                  {/* Grid lines */}
-                  {[0, 70, 140, 210, 280].map((y, idx) => (
-                    <line
-                      key={idx}
-                      x1="40"
-                      y1={y}
-                      x2="780"
-                      y2={y}
-                      stroke="#E2E8F0"
-                      strokeDasharray="4 4"
-                    />
-                  ))}
-
-                  {/* Confidence Band Polygon for Forecast points */}
-                  {(() => {
-                    const bandPoints = chartPoints.filter((p) => p.isForecast);
-                    if (bandPoints.length < 2) return null;
-
-                    const topPath = bandPoints.map((p) => `${p.x},${p.yUpper}`).join(' L ');
-                    const botPath = bandPoints
-                      .slice()
-                      .reverse()
-                      .map((p) => `${p.x},${p.yLower}`)
-                      .join(' L ');
-
-                    return (
-                      <polygon
-                        points={`${topPath} L ${botPath} Z`}
-                        fill="rgba(2, 132, 199, 0.12)"
-                      />
-                    );
-                  })()}
-
-                  {/* Connecting Predicted Line */}
-                  {(() => {
-                    if (chartPoints.length === 0) return null;
-                    const points = chartPoints.map((p) => `${p.x},${p.yPred}`).join(' L ');
-                    if (!points) return null;
-                    return (
-                      <path
-                        d={`M ${points}`}
-                        fill="none"
-                        stroke="#0284C7"
-                        strokeWidth="3"
-                        strokeDasharray="6 4"
-                      />
-                    );
-                  })()}
-
-                  {/* Connecting Actual Line */}
-                  {(() => {
-                    const actualData = chartPoints.filter((p) => p.yActual !== null);
-                    if (actualData.length === 0) return null;
-                    const points = actualData.map((p) => `${p.x},${p.yActual}`).join(' L ');
-                    if (!points) return null;
-                    return (
-                      <path d={`M ${points}`} fill="none" stroke="#059669" strokeWidth="3" />
-                    );
-                  })()}
-
-                  {/* Data Circles, Value Labels & Hover Hit Targets */}
-                  {chartPoints.map((p, i) => {
-                    const isHovered = hoveredPointIdx === i;
-                    return (
-                      <g
-                        key={`${p.row.productId}-${p.row.month}`}
-                        onMouseEnter={() => setHoveredPointIdx(i)}
-                        style={{ cursor: 'pointer' }}
-                      >
-                        {i === dividerIndex && dividerIndex > 0 && (
+              <>
+                <div className="svg-chart-wrapper" style={{ position: 'relative' }}>
+                  <svg
+                    viewBox="0 0 800 280"
+                    className="lstm-svg"
+                    onMouseLeave={() => setHoveredPointIdx(null)}
+                  >
+                    {/* Horizontal & Vertical Gridlines + Y-axis labels */}
+                    {[0, 0.25, 0.5, 0.75, 1].map((ratio, idx) => {
+                      const y = 235 - ratio * 195;
+                      const tickVal = Math.round(maxVal * ratio);
+                      return (
+                        <g key={idx}>
                           <line
-                            x1={p.x - 42}
-                            y1="10"
-                            x2={p.x - 42}
-                            y2="260"
-                            stroke="#D97706"
-                            strokeDasharray="4 2"
+                            x1="65"
+                            y1={y}
+                            x2="765"
+                            y2={y}
+                            stroke="#CBD5E1"
+                            strokeWidth="1"
                           />
-                        )}
+                          <text
+                            x="57"
+                            y={y + 4}
+                            textAnchor="end"
+                            fill="#475569"
+                            fontSize="11"
+                            fontWeight="600"
+                          >
+                            {tickVal.toLocaleString()}
+                          </text>
+                        </g>
+                      );
+                    })}
 
-                        {isHovered && (
-                          <line
-                            x1={p.x}
-                            y1="12"
-                            x2={p.x}
-                            y2="255"
-                            stroke="#94A3B8"
-                            strokeWidth="1.5"
-                            strokeDasharray="3 3"
-                          />
-                        )}
+                    {/* Vertical Gridlines & Axes */}
+                    <line x1="65" y1="35" x2="65" y2="235" stroke="#64748B" strokeWidth="1.5" />
+                    <line x1="65" y1="235" x2="765" y2="235" stroke="#64748B" strokeWidth="1.5" />
+                    {chartPoints.map((p, idx) => (
+                      <line
+                        key={`vgrid-${idx}`}
+                        x1={p.x}
+                        y1="40"
+                        x2={p.x}
+                        y2="235"
+                        stroke="#E2E8F0"
+                        strokeWidth="1"
+                      />
+                    ))}
 
-                        {p.yActual !== null && (
+                    {/* Confidence Band Polygon for Forecast points */}
+                    {(() => {
+                      const bandPoints = chartPoints.filter((p) => p.isForecast);
+                      if (bandPoints.length < 2) return null;
+
+                      const topPath = bandPoints.map((p) => `${p.x},${p.yUpper}`).join(' L ');
+                      const botPath = bandPoints
+                        .slice()
+                        .reverse()
+                        .map((p) => `${p.x},${p.yLower}`)
+                        .join(' L ');
+
+                      return (
+                        <polygon
+                          points={`${topPath} L ${botPath} Z`}
+                          fill="rgba(239, 68, 68, 0.10)"
+                        />
+                      );
+                    })()}
+
+                    {/* Forecasted Demand Line (Bold Red) */}
+                    {(() => {
+                      if (chartPoints.length === 0) return null;
+                      const points = chartPoints.map((p) => `${p.x},${p.yPred}`).join(' L ');
+                      if (!points) return null;
+                      return (
+                        <path
+                          d={`M ${points}`}
+                          fill="none"
+                          stroke="#EF4444"
+                          strokeWidth="3.2"
+                        />
+                      );
+                    })()}
+
+                    {/* Actual Demand Line (Bold Black) */}
+                    {(() => {
+                      const actualData = chartPoints.filter((p) => p.yActual !== null);
+                      if (actualData.length === 0) return null;
+                      const points = actualData.map((p) => `${p.x},${p.yActual}`).join(' L ');
+                      if (!points) return null;
+                      return (
+                        <path d={`M ${points}`} fill="none" stroke="#0F172A" strokeWidth="3.2" />
+                      );
+                    })()}
+
+                    {/* Data Markers, Labels & Hover Hit Targets */}
+                    {chartPoints.map((p, i) => {
+                      const isHovered = hoveredPointIdx === i;
+                      return (
+                        <g
+                          key={`${p.row.productId}-${p.row.month}`}
+                          onMouseEnter={() => setHoveredPointIdx(i)}
+                          style={{ cursor: 'pointer' }}
+                        >
+                          {i === dividerIndex && dividerIndex > 0 && (
+                            <line
+                              x1={p.x - 36}
+                              y1="30"
+                              x2={p.x - 36}
+                              y2="235"
+                              stroke="#D97706"
+                              strokeDasharray="4 2"
+                            />
+                          )}
+
+                          {isHovered && (
+                            <line
+                              x1={p.x}
+                              y1="35"
+                              x2={p.x}
+                              y2="235"
+                              stroke="#94A3B8"
+                              strokeWidth="1.5"
+                              strokeDasharray="3 3"
+                            />
+                          )}
+
+                          {/* Forecasted Marker (Amber/Yellow circle on Red line) */}
                           <circle
                             cx={p.x}
-                            cy={p.yActual}
-                            r={isHovered ? 7 : 5}
-                            fill="#059669"
-                            stroke="#FFFFFF"
-                            strokeWidth={isHovered ? 2 : 0}
+                            cy={p.yPred}
+                            r={isHovered ? 7 : 5.5}
+                            fill="#F59E0B"
+                            stroke="#EF4444"
+                            strokeWidth="2"
                           />
+
+                          {/* Actual Marker (Slate-blue circle on Black line) */}
+                          {p.yActual !== null && (
+                            <circle
+                              cx={p.x}
+                              cy={p.yActual}
+                              r={isHovered ? 7 : 5.5}
+                              fill="#3B82F6"
+                              stroke="#0F172A"
+                              strokeWidth="2"
+                            />
+                          )}
+
+                          <text
+                            x={p.x}
+                            y={p.yPred - 11}
+                            textAnchor="middle"
+                            fill={p.isForecast ? '#DC2626' : '#475569'}
+                            fontSize="11"
+                            fontWeight="700"
+                          >
+                            {p.row.predictedQuantity}
+                          </text>
+
+                          <text
+                            x={p.x}
+                            y="258"
+                            textAnchor="middle"
+                            fill={p.isCurrent ? '#059669' : p.isForecast ? '#0284C7' : '#475569'}
+                            fontSize="11"
+                            fontWeight="700"
+                          >
+                            {monthLabel(p.row.month)}{p.isCurrent ? ' (Now)' : ''}
+                          </text>
+
+                          <rect
+                            x={p.x - 35}
+                            y={0}
+                            width={70}
+                            height={275}
+                            fill="transparent"
+                          />
+                        </g>
+                      );
+                    })}
+                  </svg>
+
+                  {/* Hover Tooltip showing Actual Units Sold & Forecast */}
+                  {hoveredPointIdx !== null && chartPoints[hoveredPointIdx] && (() => {
+                    const pt = chartPoints[hoveredPointIdx];
+                    const leftPct = Math.min(80, Math.max(20, (pt.x / 800) * 100));
+                    return (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          top: '10px',
+                          left: `${leftPct}%`,
+                          transform: 'translateX(-50%)',
+                          background: '#0F172A',
+                          color: '#FFFFFF',
+                          padding: '0.6rem 0.85rem',
+                          borderRadius: '8px',
+                          fontSize: '0.78rem',
+                          boxShadow: '0 8px 20px rgba(15, 23, 42, 0.25)',
+                          pointerEvents: 'none',
+                          zIndex: 10,
+                          minWidth: '200px',
+                          lineHeight: 1.5,
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, borderBottom: '1px solid rgba(255,255,255,0.15)', paddingBottom: '0.25rem', marginBottom: '0.3rem' }}>
+                          {monthLabel(pt.row.month)}{pt.isCurrent ? ' (Current)' : pt.isForecast ? ' (Forecast)' : ''}
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem' }}>
+                          <span style={{ color: '#93C5FD', fontWeight: 600 }}>Actual Units Sold:</span>
+                          <strong>
+                            {pt.isForecast && pt.row.actualQuantity === 0
+                              ? '—'
+                              : `${pt.row.actualQuantity.toLocaleString()} units`}
+                          </strong>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem' }}>
+                          <span style={{ color: '#FCD34D', fontWeight: 600 }}>Forecasted Demand:</span>
+                          <strong>{pt.row.predictedQuantity.toLocaleString()} units</strong>
+                        </div>
+                        {pt.isForecast && (
+                          <div style={{ fontSize: '0.7rem', color: '#CBD5E1', marginTop: '0.2rem' }}>
+                            Range: {pt.row.confidenceLower.toLocaleString()} – {pt.row.confidenceUpper.toLocaleString()} units
+                          </div>
                         )}
+                      </div>
+                    );
+                  })()}
+                </div>
 
-                        <circle
-                          cx={p.x}
-                          cy={p.yPred}
-                          r={isHovered ? 7 : 5}
-                          fill="#0284C7"
-                          stroke="#FFFFFF"
-                          strokeWidth="2"
-                        />
+                {/* Centered Legend at Bottom (Matching Reference Image) */}
+                <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '1.75rem', flexWrap: 'wrap', marginTop: '0.4rem', fontSize: '0.82rem', fontWeight: 700, color: '#0F172A' }}>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+                      <span style={{ width: '20px', height: '3px', background: '#0F172A', display: 'inline-block' }} />
+                      <span style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#3B82F6', border: '2px solid #0F172A', marginLeft: '-15px', marginRight: '5px' }} />
+                    </span>
+                    <span>Actual Demand</span>
+                  </div>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+                      <span style={{ width: '20px', height: '3px', background: '#EF4444', display: 'inline-block' }} />
+                      <span style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#F59E0B', border: '2px solid #EF4444', marginLeft: '-15px', marginRight: '5px' }} />
+                    </span>
+                    <span>Forecasted Demand</span>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
 
-                        <text
-                          x={p.x}
-                          y={p.yPred - 12}
-                          textAnchor="middle"
-                          fill={p.isForecast ? '#0284C7' : '#475569'}
-                          fontSize="11"
-                          fontWeight="700"
-                        >
-                          {p.row.predictedQuantity}
+          {/* 2. Separate Actual Sales Chart Card (Matching Reference Image) */}
+          {!isLoading && chartPoints.length > 0 && (
+            <div className="chart-card" style={{ background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: '10px', padding: '1.25rem', marginBottom: '1.25rem' }}>
+              <h3 style={{ margin: '0 0 0.75rem 0', fontSize: '1.1rem', fontWeight: 800, color: '#0F172A', textAlign: 'center' }}>
+                Actual Sales
+              </h3>
+              <div style={{ position: 'relative' }}>
+                <svg
+                  viewBox="0 0 800 265"
+                  className="lstm-svg"
+                  onMouseLeave={() => setHoveredActualIdx(null)}
+                >
+                  {[0, 0.25, 0.5, 0.75, 1].map((ratio, idx) => {
+                    const y = 225 - ratio * 185;
+                    const tickVal = Math.round(actualMaxVal * ratio);
+                    return (
+                      <g key={idx}>
+                        <line x1="65" y1={y} x2="680" y2={y} stroke="#94A3B8" strokeWidth="1" />
+                        <text x="57" y={y + 4} textAnchor="end" fill="#475569" fontSize="11" fontWeight="600">
+                          {tickVal.toLocaleString()}
                         </text>
-
-                        <text
-                          x={p.x}
-                          y="275"
-                          textAnchor="middle"
-                          fill={p.isCurrent ? '#059669' : p.isForecast ? '#0284C7' : '#64748B'}
-                          fontSize="11"
-                          fontWeight="700"
-                        >
-                          {monthLabel(p.row.month)}{p.isCurrent ? ' (Current)' : ''}
-                        </text>
-
-                        {/* Invisible wide hit target for smooth column hovering */}
-                        <rect
-                          x={p.x - 35}
-                          y={0}
-                          width={70}
-                          height={280}
-                          fill="transparent"
-                        />
                       </g>
                     );
                   })}
+                  <line x1="65" y1="35" x2="65" y2="225" stroke="#64748B" strokeWidth="1.5" />
+                  <line x1="65" y1="225" x2="680" y2="225" stroke="#64748B" strokeWidth="1.5" />
+
+                  {(() => {
+                    const actualPts = chartPoints.map((p, idx) => ({
+                      ...p,
+                      xScaled: 95 + (chartPoints.length > 1 ? (idx * 555) / (chartPoints.length - 1) : 275),
+                      yScaled: 225 - (p.row.actualQuantity / actualMaxVal) * 185,
+                    }));
+                    const linePath = actualPts.map((p) => `${p.xScaled},${p.yScaled}`).join(' L ');
+                    return (
+                      <>
+                        {linePath && (
+                          <path d={`M ${linePath}`} fill="none" stroke="#0F172A" strokeWidth="3" />
+                        )}
+                        {actualPts.map((p, idx) => {
+                          const isHovered = hoveredActualIdx === idx;
+                          return (
+                            <g
+                              key={`actual-${p.row.month}`}
+                              onMouseEnter={() => setHoveredActualIdx(idx)}
+                              style={{ cursor: 'pointer' }}
+                            >
+                              <rect
+                                x={p.xScaled - 5}
+                                y={p.yScaled - 5}
+                                width={10}
+                                height={10}
+                                transform={`rotate(45 ${p.xScaled} ${p.yScaled})`}
+                                fill="#2563EB"
+                                stroke="#0F172A"
+                                strokeWidth={isHovered ? 2 : 1.5}
+                              />
+                              <text
+                                x={p.xScaled}
+                                y="247"
+                                textAnchor="middle"
+                                fill="#334155"
+                                fontSize="11"
+                                fontWeight="700"
+                              >
+                                {monthLabel(p.row.month)}
+                              </text>
+                              <rect x={p.xScaled - 30} y={0} width={60} height={260} fill="transparent" />
+                            </g>
+                          );
+                        })}
+                      </>
+                    );
+                  })()}
+
+                  {/* Right-side Legend (Matching Reference Image) */}
+                  <g transform="translate(698, 125)">
+                    <line x1="0" y1="0" x2="22" y2="0" stroke="#0F172A" strokeWidth="3" />
+                    <rect x="7" y="-4" width="8" height="8" transform="rotate(45 11 0)" fill="#2563EB" stroke="#0F172A" strokeWidth="1" />
+                    <text x="28" y="4" fill="#0F172A" fontSize="11.5" fontWeight="700">
+                      Actual Sales
+                    </text>
+                  </g>
                 </svg>
 
-                {/* Hover Tooltip showing Actual Units Sold & Forecast */}
-                {hoveredPointIdx !== null && chartPoints[hoveredPointIdx] && (() => {
-                  const pt = chartPoints[hoveredPointIdx];
-                  const leftPct = Math.min(82, Math.max(18, (pt.x / 800) * 100));
+                {hoveredActualIdx !== null && chartPoints[hoveredActualIdx] && (() => {
+                  const pt = chartPoints[hoveredActualIdx];
+                  const xScaled = 95 + (chartPoints.length > 1 ? (hoveredActualIdx * 555) / (chartPoints.length - 1) : 275);
+                  const leftPct = Math.min(78, Math.max(18, (xScaled / 800) * 100));
                   return (
                     <div
                       style={{
@@ -1729,42 +1918,26 @@ export function OwnerForecastView({ selectedBranch = 'All' }: OwnerForecastViewP
                         transform: 'translateX(-50%)',
                         background: '#0F172A',
                         color: '#FFFFFF',
-                        padding: '0.55rem 0.8rem',
+                        padding: '0.5rem 0.75rem',
                         borderRadius: '8px',
                         fontSize: '0.78rem',
                         boxShadow: '0 8px 20px rgba(15, 23, 42, 0.25)',
                         pointerEvents: 'none',
                         zIndex: 10,
-                        minWidth: '185px',
-                        lineHeight: 1.5,
+                        minWidth: '165px',
                       }}
                     >
-                      <div style={{ fontWeight: 700, borderBottom: '1px solid rgba(255,255,255,0.15)', paddingBottom: '0.25rem', marginBottom: '0.3rem' }}>
-                        {monthLabel(pt.row.month)}{pt.isCurrent ? ' (Current)' : pt.isForecast ? ' (Forecast)' : ''}
+                      <div style={{ fontWeight: 700, marginBottom: '0.2rem' }}>{monthLabel(pt.row.month)}</div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.65rem' }}>
+                        <span style={{ color: '#93C5FD', fontWeight: 600 }}>Actual Sales:</span>
+                        <strong>{pt.row.actualQuantity.toLocaleString()} units</strong>
                       </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem' }}>
-                        <span style={{ color: '#6EE7B7', fontWeight: 600 }}>Actual Units Sold:</span>
-                        <strong>
-                          {pt.isForecast && pt.row.actualQuantity === 0
-                            ? '—'
-                            : `${pt.row.actualQuantity.toLocaleString()} units`}
-                        </strong>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem' }}>
-                        <span style={{ color: '#7DD3FC', fontWeight: 600 }}>Forecasted Demand:</span>
-                        <strong>{pt.row.predictedQuantity.toLocaleString()} units</strong>
-                      </div>
-                      {pt.isForecast && (
-                        <div style={{ fontSize: '0.7rem', color: '#CBD5E1', marginTop: '0.2rem' }}>
-                          Range: {pt.row.confidenceLower.toLocaleString()} – {pt.row.confidenceUpper.toLocaleString()} units
-                        </div>
-                      )}
                     </div>
                   );
                 })()}
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
           {/* AI Demand Insights & Reorder Cards */}
           <div className="forecast-insights-grid" style={{ marginBottom: '2rem' }}>

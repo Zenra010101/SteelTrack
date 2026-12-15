@@ -3,6 +3,7 @@ import { Receipt, Printer, Search, Calculator, Download, Eye, X, ChevronLeft, Ch
 import { BranchLocation, UserRole } from '../types/auth';
 import type { PosTransaction } from '../types/pos';
 import { fetchPosTransactions } from '../services/api';
+import { onSaleCompleted } from '../services/signalrService';
 import { SalesReportVerificationModal } from './SalesReportVerificationModal';
 import { TableExportButtons } from './TableExportButtons';
 import { printReceiptPdf } from '../utils/tableExport';
@@ -77,6 +78,10 @@ export function CashierSalesHistoryView({
 
   useEffect(() => {
     loadData();
+    const unsubSale = onSaleCompleted(() => {
+      void loadData();
+    });
+    return () => unsubSale();
   }, [loadData]);
 
   // Filtered transactions (only re-filters on explicit search submit, payment filter, or branch change)

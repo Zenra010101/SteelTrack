@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   DollarSign,
   AlertTriangle,
@@ -28,6 +28,7 @@ import {
 } from '../services/api';
 import { TableExportButtons } from './TableExportButtons';
 import { formatPHP } from '../utils/currency';
+import { onSaleCompleted } from '../services/signalrService';
 
 interface ReceivablesViewProps {
   currentBranch?: BranchLocation;
@@ -58,7 +59,7 @@ export function ReceivablesView({ currentBranch, currentUserName }: ReceivablesV
   // Liquidation & Payment History Modal State
   const [historyCustomer, setHistoryCustomer] = useState<CustomerReceivable | null>(null);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const [list, statsData] = await Promise.all([
@@ -72,11 +73,15 @@ export function ReceivablesView({ currentBranch, currentUserName }: ReceivablesV
     } finally {
       setLoading(false);
     }
-  };
+  }, [currentBranch]);
 
   useEffect(() => {
-    loadData();
-  }, [currentBranch]);
+    void loadData();
+    const unsubSale = onSaleCompleted(() => {
+      void loadData();
+    });
+    return () => unsubSale();
+  }, [loadData]);
 
   const handleOpenPayment = (item: CustomerReceivable) => {
     setSelectedReceivable(item);

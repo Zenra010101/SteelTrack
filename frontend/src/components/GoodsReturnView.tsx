@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   Plus,
   Search,
@@ -27,6 +27,7 @@ import {
 } from '../services/api';
 import { TableExportButtons } from './TableExportButtons';
 import { formatPHP } from '../utils/currency';
+import { onInventoryChanged, onSaleCompleted } from '../services/signalrService';
 
 interface GoodsReturnViewProps {
   currentBranch?: BranchLocation;
@@ -75,7 +76,7 @@ export function GoodsReturnView({ currentBranch, currentUserName }: GoodsReturnV
   const [notes, setNotes] = useState<string>('');
   const [qtyError, setQtyError] = useState<string>('');
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const list = await fetchGoodsReturns(currentBranch);
@@ -85,11 +86,21 @@ export function GoodsReturnView({ currentBranch, currentUserName }: GoodsReturnV
     } finally {
       setLoading(false);
     }
-  };
+  }, [currentBranch]);
 
   useEffect(() => {
-    loadData();
-  }, [currentBranch]);
+    void loadData();
+    const unsubInv = onInventoryChanged(() => {
+      void loadData();
+    });
+    const unsubSale = onSaleCompleted(() => {
+      void loadData();
+    });
+    return () => {
+      unsubInv();
+      unsubSale();
+    };
+  }, [loadData]);
 
   const resetForm = () => {
     setHeatNumber('');

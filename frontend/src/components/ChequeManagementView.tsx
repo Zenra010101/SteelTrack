@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   CreditCard,
   AlertOctagon,
@@ -14,6 +14,7 @@ import type { SaleChequeItem, ChequeStatusType } from '../types/receivables';
 import { fetchCheques, updateChequeStatus } from '../services/api';
 import { TableExportButtons } from './TableExportButtons';
 import { formatPHP } from '../utils/currency';
+import { onSaleCompleted } from '../services/signalrService';
 
 interface ChequeManagementViewProps {
   currentBranch?: BranchLocation;
@@ -32,7 +33,7 @@ export function ChequeManagementView({ currentBranch }: ChequeManagementViewProp
   // Bounced Notice Printable Preview
   const [noticeCheque, setNoticeCheque] = useState<SaleChequeItem | null>(null);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const data = await fetchCheques(
@@ -45,11 +46,15 @@ export function ChequeManagementView({ currentBranch }: ChequeManagementViewProp
     } finally {
       setLoading(false);
     }
-  };
+  }, [currentBranch, statusTab]);
 
   useEffect(() => {
-    loadData();
-  }, [currentBranch, statusTab]);
+    void loadData();
+    const unsubSale = onSaleCompleted(() => {
+      void loadData();
+    });
+    return () => unsubSale();
+  }, [loadData]);
 
   const handleDeposit = async (id: string) => {
     await updateChequeStatus(id, 'Deposited');

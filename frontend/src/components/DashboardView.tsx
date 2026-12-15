@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Building2,
   TrendingUp,
@@ -28,6 +28,12 @@ import {
   fetchReceivableStats,
 } from '../services/api';
 import { TableExportButtons } from './TableExportButtons';
+import {
+  onSaleCompleted,
+  onInventoryChanged,
+  onTransferRequested,
+  onApprovalRequired,
+} from '../services/signalrService';
 import { formatPHP } from '../utils/currency';
 
 export type RevenueTimeframe = 'Daily' | 'Monthly' | 'Trimester' | 'Semester' | 'Yearly';
@@ -103,48 +109,61 @@ export function DashboardView({
         : selectedBranch
       : userSession.branch;
 
-  useEffect(() => {
-    let cancelled = false;
+  const loadDashboardMetrics = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const [prodResult, trList, appList, posResult, recStats, globalPosResult] = await Promise.all([
+        fetchBranchProducts(undefined, undefined, undefined, false, effectiveBranch),
+        fetchTransfers(effectiveBranch),
+        fetchApprovals(undefined, effectiveBranch),
+        fetchPosTransactions(effectiveBranch),
+        fetchReceivableStats(effectiveBranch),
+        userSession.role === UserRole.Owner && effectiveBranch !== undefined
+          ? fetchPosTransactions(undefined)
+          : Promise.resolve(null),
+      ]);
 
-    async function loadDashboardMetrics() {
-      setLoading(true);
-      try {
-        const [prodResult, trList, appList, posResult, recStats, globalPosResult] = await Promise.all([
-          fetchBranchProducts(undefined, undefined, undefined, false, effectiveBranch),
-          fetchTransfers(effectiveBranch),
-          fetchApprovals(undefined, effectiveBranch),
-          fetchPosTransactions(effectiveBranch),
-          fetchReceivableStats(effectiveBranch),
-          userSession.role === UserRole.Owner && effectiveBranch !== undefined
-            ? fetchPosTransactions(undefined)
-            : Promise.resolve(null),
-        ]);
-
-        if (cancelled) return;
-
-        setBranchProducts(prodResult.data || []);
-        setTransfersCount(trList.filter((t) => t.status === 'Pending' || t.status === 'InTransit').length);
-        setApprovalsCount(appList.filter((a) => a.status === 'Pending').length);
-        setAllSales(posResult || []);
-        if (userSession.role === UserRole.Owner) {
-          setGlobalSales(globalPosResult !== null ? (globalPosResult || []) : (posResult || []));
-        }
-
-        if (recStats) {
-          setReceivablesTotal(recStats.totalReceivablesPHP || 0);
-        }
-      } catch (err) {
-        console.error('Failed loading dashboard metrics:', err);
-      } finally {
-        if (!cancelled) setLoading(false);
+      setBranchProducts(prodResult.data || []);
+      setTransfersCount(trList.filter((t) => t.status === 'Pending' || t.status === 'InTransit').length);
+      setApprovalsCount(appList.filter((a) => a.status === 'Pending').length);
+      setAllSales(posResult || []);
+      if (userSession.role === UserRole.Owner) {
+        setGlobalSales(globalPosResult !== null ? (globalPosResult || []) : (posResult || []));
       }
-    }
 
-    void loadDashboardMetrics();
-    return () => {
-      cancelled = true;
-    };
+      if (recStats) {
+        setReceivablesTotal(recStats.totalReceivablesPHP || 0);
+      }
+    } catch (err) {
+      console.error('Failed loading dashboard metrics:', err);
+    } finally {
+      if (!silent) setLoading(false);
+    }
   }, [effectiveBranch, userSession]);
+
+  useEffect(() => {
+    void loadDashboardMetrics(false);
+
+    const unsubSale = onSaleCompleted(() => {
+      void loadDashboardMetrics(true);
+    });
+    const unsubInv = onInventoryChanged(() => {
+      void loadDashboardMetrics(true);
+    });
+    const unsubTransfer = onTransferRequested(() => {
+      void loadDashboardMetrics(true);
+    });
+    const unsubApproval = onApprovalRequired(() => {
+      void loadDashboardMetrics(true);
+    });
+
+    return () => {
+      unsubSale();
+      unsubInv();
+      unsubTransfer();
+      unsubApproval();
+    };
+  }, [loadDashboardMetrics]);
 
   // Filter sales dynamically by selected timeframe
   const timeframeSales = useMemo(() => {

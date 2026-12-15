@@ -117,14 +117,20 @@ public class StockTransfersController : ControllerBase
                     timestamp = DateTime.UtcNow
                 });
 
-                await _hubContext.Clients.Group($"branch_{entity.DestinationBranch.ToLowerInvariant()}").SendAsync("ApprovalRequired", new
+                var approvalPayload = new
                 {
                     type = "StockTransfer",
                     title = $"New Transfer Request #{entity.TransferNumber}",
                     message = $"{entity.SourceBranch} requested to transfer {entity.WeightInTons}T to {entity.DestinationBranch}.",
                     transferId = entity.Id,
                     timestamp = DateTime.UtcNow
-                });
+                };
+
+                await _hubContext.Clients.Groups(new[]
+                {
+                    $"branch_{entity.DestinationBranch.ToLowerInvariant()}",
+                    "branch_all"
+                }).SendAsync("ApprovalRequired", approvalPayload);
             }
             catch (Exception ex)
             {
@@ -326,6 +332,7 @@ public class StockTransfersController : ControllerBase
                 "Stock transfer {TransferNumber} successfully approved. Deducted {DeductedQty} units from {Source} and credited {CreditedQty} units to {Dest}.",
                 transfer.TransferNumber, quantityToTransfer, sourceBranch.Name, quantityToTransfer, destinationBranch.Name);
 
+            await BroadcastTransferStatusAsync(transfer, inventoryChanged: true);
             return Ok(transfer);
         }
         catch (Exception ex)
@@ -351,6 +358,7 @@ public class StockTransfersController : ControllerBase
         transfer.Status = "In_Transit";
         transfer.ShippedAt = DateTime.UtcNow;
         await _dbContext.SaveChangesAsync();
+        await BroadcastTransferStatusAsync(transfer, inventoryChanged: false);
         return Ok(transfer);
     }
 
@@ -370,6 +378,7 @@ public class StockTransfersController : ControllerBase
         transfer.CompletedAt = DateTime.UtcNow;
 
         await _dbContext.SaveChangesAsync();
+        await BroadcastTransferStatusAsync(transfer, inventoryChanged: true);
         return Ok(transfer);
     }
 
@@ -390,7 +399,39 @@ public class StockTransfersController : ControllerBase
         transfer.RejectionReason = request.RejectionReason;
 
         await _dbContext.SaveChangesAsync();
+        await BroadcastTransferStatusAsync(transfer, inventoryChanged: false);
         return Ok(transfer);
+    }
+
+    private async Task BroadcastTransferStatusAsync(StockTransfer transfer, bool inventoryChanged)
+    {
+        if (_hubContext == null) return;
+        try
+        {
+            await _hubContext.Clients.All.SendAsync("TransferRequested", new
+            {
+                transferNumber = transfer.TransferNumber,
+                sourceBranch = transfer.SourceBranch,
+                destinationBranch = transfer.DestinationBranch,
+                weightInTons = transfer.WeightInTons,
+                timestamp = DateTime.UtcNow
+            });
+
+            if (inventoryChanged)
+            {
+                await _hubContext.Clients.All.SendAsync("InventoryChanged", new
+                {
+                    productId = transfer.BatchId ?? string.Empty,
+                    branchId = transfer.SourceBranch,
+                    newQuantity = 0,
+                    timestamp = DateTime.UtcNow
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to broadcast transfer status update via SignalR");
+        }
     }
 
     private async Task<Branch?> ResolveBranchAsync(string? branchStr, CancellationToken cancellationToken = default)

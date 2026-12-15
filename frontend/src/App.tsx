@@ -41,6 +41,8 @@ import {
   onInventoryChanged,
   onPriceChanged,
   onSaleCompleted,
+  onTransferRequested,
+  onApprovalRequired,
 } from './services/signalrService';
 import type { BranchProductItem, InventoryStats, BatchStatus, CreateSteelBatchDto } from './types/steel';
 // SteelBatch removed — inventory is now read live via fetchBranchProducts.
@@ -294,6 +296,9 @@ export function App() {
       if (!hub || !mounted) return;
       if (userSession.branch) {
         void joinBranchGroup(userSession.branch);
+      } else {
+        // Owner / enterprise-wide user joins the 'all' group so cross-branch events are received
+        void joinBranchGroup('all');
       }
     });
 
@@ -309,11 +314,21 @@ export function App() {
       void loadData(true);
     });
 
+    const unsubTransfer = onTransferRequested(() => {
+      void loadData(true);
+    });
+
+    const unsubApproval = onApprovalRequired(() => {
+      void loadData(true);
+    });
+
     return () => {
       mounted = false;
       unsubInventory();
       unsubPrice();
       unsubSale();
+      unsubTransfer();
+      unsubApproval();
     };
   }, [userSession, loadData]);
 

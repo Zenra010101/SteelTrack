@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { ClipboardCheck, CheckCircle2, AlertCircle, XCircle, RefreshCw, ShieldCheck, Bell } from 'lucide-react';
 import { BranchLocation } from '../types/auth';
 import { fetchApprovals, reviewApproval, type ApprovalRequestItem } from '../services/api';
-import { onApprovalRequired, onTransferRequested } from '../services/signalrService';
+import { onApprovalRequired, onTransferRequested, onInventoryChanged } from '../services/signalrService';
 import { TableExportButtons } from './TableExportButtons';
 
 interface BranchApprovalsViewProps {
@@ -73,9 +73,14 @@ export function BranchApprovalsView({ branch, managerName }: BranchApprovalsView
       }
     });
 
+    const unsubInventory = onInventoryChanged(() => {
+      loadData();
+    });
+
     return () => {
       unsubApproval();
       unsubTransfer();
+      unsubInventory();
     };
   }, [branch, loadData]);
 
