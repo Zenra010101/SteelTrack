@@ -7,7 +7,6 @@ import {
   ArrowRightLeft,
   ClipboardCheck,
   Package,
-  DollarSign,
   Boxes,
   Zap,
   CheckCircle2,
@@ -491,9 +490,6 @@ export function DashboardView({
                 {formatPHP(salesRevenueTotal)}
               </div>
             </div>
-            <div style={{ width: 40, height: 40, borderRadius: 8, background: '#ECFDF5', color: '#059669', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <DollarSign size={20} />
-            </div>
           </div>
           <div style={{ fontSize: '0.75rem', color: '#059669', marginTop: 8, display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
             <TrendingUp size={13} /> {salesCount} transaction(s) recorded in {timeframe.toLowerCase()} scope
@@ -949,7 +945,7 @@ export function DashboardView({
                 onClick={() => onSelectTab('receivables')}
                 style={{ padding: '0.65rem 1rem', display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.85rem', justifyContent: 'flex-start' }}
               >
-                <DollarSign size={16} style={{ color: '#7C3AED' }} /> Accounts Receivable
+                Accounts Receivable
               </button>
             </div>
           </div>
